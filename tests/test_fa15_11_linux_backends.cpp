@@ -20,6 +20,9 @@
 #include "f2fs/f2fs_fs.h"
 #include "iso/iso9660_fs.h"
 #include "udf/udf_fs.h"
+#include "fat/fat_fs.h"
+#include "squashfs/squashfs_fs.h"
+#include "tar/tar_fs.h"
 #include "wim/wim_fs.h"
 
 #include <vfsbridge/posix_backend_adapter.h>
@@ -777,6 +780,485 @@ void test_nested_containers_and_filesystems() {
     ::rmdir(tdir.c_str());
 }
 
+
+// 4. Pure-MIT FatFs (FAT16 + VFAT LFN UTF-16LE Chinese) + corrupt/truncated edge cases
+void test_fat_posix_and_edges() {
+    std::printf("  [4] Testing pure-MIT FatFs (FAT16 + VFAT LFN) & edge cases...\n");
+    const std::string tdir = make_temp_dir();
+    CHECK("create fat temp dir", !tdir.empty());
+    if (tdir.empty()) return;
+
+    // Minimal valid FAT16 image:
+    // 512 B/sector, 1 sec/cluster, 1 reserved, 1 FAT (20 secs), 32 root entries (2 secs), 4200 data clusters -> FAT16
+    constexpr uint32_t kBps = 512u;
+    constexpr uint32_t kRes = 1u;
+    constexpr uint32_t kFatSecs = 20u;
+    constexpr uint32_t kRootEntries = 32u;
+    constexpr uint32_t kRootSecs = (kRootEntries * 32u) / kBps; // 2
+    constexpr uint32_t kDataStart = kRes + kFatSecs + kRootSecs; // 23
+    constexpr uint32_t kTotalSecs = kDataStart + 4200u;
+    std::vector<uint8_t> img(kTotalSecs * kBps, 0);
+
+    // Boot sector / BPB
+    img[0] = 0xEB; img[1] = 0x3C; img[2] = 0x90;
+    std::memcpy(img.data() + 3, "MSDOS5.0", 8);
+    wr16_le(img.data() + 11, kBps);
+    img[13] = 1; // sectors per cluster
+    wr16_le(img.data() + 14, kRes);
+    img[16] = 1; // num FATs
+    wr16_le(img.data() + 17, kRootEntries);
+    wr16_le(img.data() + 19, static_cast<uint16_t>(kTotalSecs));
+    img[21] = 0xF8;
+    wr16_le(img.data() + 22, kFatSecs);
+    std::memcpy(img.data() + 54, "FAT16   ", 8);
+    img[510] = 0x55; img[511] = 0xAA;
+
+    // FAT table at sector 1: cluster 0,1 reserved; cluster 2=EOC (HELLO.TXT); cluster 3=EOC (Chinese LFN)
+    uint8_t *fat = img.data() + kRes * kBps;
+    wr16_le(fat + 0, 0xFFF8u);
+    wr16_le(fat + 2, 0xFFFFu);
+    wr16_le(fat + 4, 0xFFFFu); // cluster 2
+    wr16_le(fat + 6, 0xFFFFu); // cluster 3
+
+    // Root directory at sector 21
+    uint8_t *root = img.data() + (kRes + kFatSecs) * kBps;
+    // Entry 0: 8.3 HELLO.TXT -> cluster 2
+    const std::string hello_data = "FAT16_POSIX_OK!";
+    std::memcpy(root + 0, "HELLO   TXT", 11);
+    root[11] = 0x20;
+    wr16_le(root + 26, 2u);
+    wr32_le(root + 28, static_cast<uint32_t>(hello_data.size()));
+
+    // Entry 1 (LFN) + Entry 2 (8.3): "测试.txt" (UTF-16LE: 0x6D4B, 0x8BD5, '.', 't', 'x', 't', 0)
+    const uint8_t sfn[11] = {'T','E','S','T','~','1',' ',' ','T','X','T'};
+    uint8_t cksum = 0;
+    for (int i = 0; i < 11; ++i) {
+        cksum = static_cast<uint8_t>(((cksum & 1u) ? 0x80u : 0u) + (cksum >> 1) + sfn[i]);
+    }
+    uint8_t *lfn = root + 32;
+    lfn[0] = 0x41; // last & seq=1
+    const uint16_t u16[13] = {0x6D4Bu, 0x8BD5u, '.', 't', 'x', 't', 0x0000u,
+                              0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu};
+    for (int i = 0; i < 5; ++i) wr16_le(lfn + 1 + i * 2, u16[i]);
+    lfn[11] = 0x0F; // LFN attr
+    lfn[13] = cksum;
+    for (int i = 0; i < 6; ++i) wr16_le(lfn + 14 + i * 2, u16[5 + i]);
+    for (int i = 0; i < 2; ++i) wr16_le(lfn + 28 + i * 2, u16[11 + i]);
+
+    const std::string zh_data = "VFAT_LFN_CN_OK!";
+    uint8_t *sfn_e = root + 64;
+    std::memcpy(sfn_e, sfn, 11);
+    sfn_e[11] = 0x20;
+    wr16_le(sfn_e + 26, 3u);
+    wr32_le(sfn_e + 28, static_cast<uint32_t>(zh_data.size()));
+
+    // Write cluster 2 and cluster 3 payloads
+    std::memcpy(img.data() + (kDataStart + 0) * kBps, hello_data.data(), hello_data.size());
+    std::memcpy(img.data() + (kDataStart + 1) * kBps, zh_data.data(), zh_data.size());
+
+    const std::string fat_path = tdir + "/test_fat16.img";
+    CHECK("write fat16 image", write_file_bytes(fat_path, img));
+    std::string fmt, err;
+    auto fs = unionfs_backends::open_posix_image_fs(fat_path, "", true, &fmt, &err);
+    CHECK("open_posix_image_fs auto fat16", fs != nullptr && fmt == "fat");
+    if (fs) {
+        void *fh = nullptr;
+        char buf[64]{};
+        size_t got = 0;
+        CHECK("fat16 read HELLO.TXT",
+              fs->open("HELLO.TXT", false, &fh) == 0 &&
+              fs->read(fh, buf, sizeof(buf), 0, &got) == 0 &&
+              std::string(buf, got) == hello_data && fs->close(fh) == 0);
+        got = 0;
+        CHECK("fat16 read Chinese VFAT LFN",
+              fs->open("\xE6\xB5\x8B\xE8\xAF\x95.txt", false, &fh) == 0 &&
+              fs->read(fh, buf, sizeof(buf), 0, &got) == 0 &&
+              std::string(buf, got) == zh_data && fs->close(fh) == 0);
+        const int mkrc = fs->mkdir("ro_test", 0755);
+        CHECK("fat16 mkdir returns EROFS", mkrc == -EROFS || mkrc == EROFS);
+    }
+
+    // Edge case 1: bad boot signature
+    img[511] = 0x00;
+    const std::string bad_path = tdir + "/bad_fat.img";
+    write_file_bytes(bad_path, img);
+    auto bad_fs = unionfs_backends::open_posix_image_fs(bad_path, "fat", true, &fmt, &err);
+    CHECK("fat bad signature rejected", bad_fs == nullptr);
+
+    // Edge case 2: truncated 256-byte image
+    std::vector<uint8_t> trunc(256, 0);
+    const std::string trunc_path = tdir + "/trunc_fat.img";
+    write_file_bytes(trunc_path, trunc);
+    auto trunc_fs = unionfs_backends::open_posix_image_fs(trunc_path, "fat", true, &fmt, &err);
+    CHECK("fat truncated image rejected", trunc_fs == nullptr);
+
+    ::unlink(fat_path.c_str());
+    ::unlink(bad_path.c_str());
+    ::unlink(trunc_path.c_str());
+    ::rmdir(tdir.c_str());
+}
+
+// 5. Pure-MIT TarFs (.tar + .tar.gz + GNU LongName + PAX + symlink/hardlink + edge cases)
+void test_tar_posix_and_edges() {
+    std::printf("  [5] Testing pure-MIT TarFs (.tar / .tar.gz / LongName / PAX) & edge cases...\n");
+    const std::string tdir = make_temp_dir();
+    CHECK("create tar temp dir", !tdir.empty());
+    if (tdir.empty()) return;
+
+    auto append_tar_entry = [](std::vector<uint8_t> &out, const std::string &name,
+                               char typeflag, const std::string &payload,
+                               const std::string &linkname = "") {
+        uint8_t hdr[512]{};
+        std::memcpy(hdr, name.data(), std::min<size_t>(name.size(), 99u));
+        std::snprintf(reinterpret_cast<char *>(hdr + 100), 8, "%07o", 0644u);
+        std::snprintf(reinterpret_cast<char *>(hdr + 108), 8, "%07o", 0u);
+        std::snprintf(reinterpret_cast<char *>(hdr + 116), 8, "%07o", 0u);
+        std::snprintf(reinterpret_cast<char *>(hdr + 124), 12, "%011llo",
+                      static_cast<unsigned long long>(payload.size()));
+        std::snprintf(reinterpret_cast<char *>(hdr + 136), 12, "%011o", 1700000000u);
+        std::memset(hdr + 148, ' ', 8);
+        hdr[156] = static_cast<uint8_t>(typeflag);
+        if (!linkname.empty()) {
+            std::memcpy(hdr + 157, linkname.data(), std::min<size_t>(linkname.size(), 99u));
+        }
+        std::memcpy(hdr + 257, "ustar", 6);
+        hdr[263] = '0'; hdr[264] = '0';
+        uint32_t sum = 0;
+        for (size_t i = 0; i < 512; ++i) sum += hdr[i];
+        std::snprintf(reinterpret_cast<char *>(hdr + 148), 7, "%06o", sum);
+        hdr[155] = ' ';
+        out.insert(out.end(), hdr, hdr + 512);
+        if (!payload.empty()) {
+            out.insert(out.end(), payload.begin(), payload.end());
+            const size_t pad = (512u - (payload.size() % 512u)) % 512u;
+            out.insert(out.end(), pad, 0);
+        }
+    };
+
+    std::vector<uint8_t> tar;
+    const std::string hello_body = "TAR_POSIX_HELLO!";
+    append_tar_entry(tar, "hello.txt", '0', hello_body);
+    append_tar_entry(tar, "link_hello.txt", '2', "", "hello.txt");
+    append_tar_entry(tar, "hard_hello.txt", '1', "", "hello.txt");
+
+    // GNU LongName (>100 chars)
+    const std::string long_name =
+        "sub/very_long_tar_filename_exceeding_one_hundred_bytes_for_gnu_longname_unit_test_0123456789_abcdef.txt";
+    append_tar_entry(tar, "././@LongLink", 'L', long_name + '\0');
+    append_tar_entry(tar, "truncated_placeholder", '0', "LONGNAME_OK");
+
+    // PAX UTF-8 Chinese path
+    const std::string pax_target = "\xE4\xB8\xAD\xE6\x96\x87/\xE6\xB5\x8B\xE8\xAF\x95.txt";
+    std::string pax_rec = "path=" + pax_target + "\n";
+    // Compute exact PAX record length (digits + space + body)
+    size_t pax_len = pax_rec.size() + 2;
+    while (std::to_string(pax_len).size() + 1 + pax_rec.size() != pax_len) {
+        pax_len = std::to_string(pax_len).size() + 1 + pax_rec.size();
+    }
+    const std::string pax_payload = std::to_string(pax_len) + " " + pax_rec;
+    append_tar_entry(tar, "PaxHeader/cn", 'x', pax_payload);
+    append_tar_entry(tar, "fallback_cn.txt", '0', "PAX_CN_OK");
+
+    // Path traversal entry should be normalized safely inside root
+    append_tar_entry(tar, "../../escaped.txt", '0', "CONTAINED");
+
+    // Two 512-byte zero EOF blocks
+    tar.insert(tar.end(), 1024, 0);
+
+    auto verify_tar_fs = [&](const std::string &path, const char *label) {
+        std::string fmt, err;
+        auto fs = unionfs_backends::open_posix_image_fs(path, "", true, &fmt, &err);
+        CHECK(label, fs != nullptr && fmt == "tar");
+        if (!fs) return;
+        void *fh = nullptr;
+        char buf[64]{};
+        size_t got = 0;
+        CHECK("tar read hello.txt",
+              fs->open("hello.txt", false, &fh) == 0 &&
+              fs->read(fh, buf, sizeof(buf), 0, &got) == 0 &&
+              std::string(buf, got) == hello_body && fs->close(fh) == 0);
+        got = 0;
+        CHECK("tar read GNU LongName",
+              fs->open(long_name.c_str(), false, &fh) == 0 &&
+              fs->read(fh, buf, sizeof(buf), 0, &got) == 0 &&
+              std::string(buf, got) == "LONGNAME_OK" && fs->close(fh) == 0);
+        got = 0;
+        CHECK("tar read PAX Chinese path",
+              fs->open(pax_target.c_str(), false, &fh) == 0 &&
+              fs->read(fh, buf, sizeof(buf), 0, &got) == 0 &&
+              std::string(buf, got) == "PAX_CN_OK" && fs->close(fh) == 0);
+        std::string sym;
+        CHECK("tar readlink", fs->readlink("link_hello.txt", &sym) == 0 && sym == "hello.txt");
+        got = 0;
+        CHECK("tar hardlink read",
+              fs->open("hard_hello.txt", false, &fh) == 0 &&
+              fs->read(fh, buf, sizeof(buf), 0, &got) == 0 &&
+              std::string(buf, got) == hello_body && fs->close(fh) == 0);
+        plyfs::PosixStat st{};
+        CHECK("tar traversal normalized safely", fs->stat("escaped.txt", &st) == 0 && st.size == 9u);
+        const int trc = fs->stat("../../etc/passwd", &st);
+        CHECK("tar traversal rejected (ENOENT/EINVAL/EACCES)", trc == -ENOENT || trc == ENOENT || trc == -EINVAL || trc == EINVAL || trc == -EACCES || trc == EACCES);
+        const int mkrc = fs->mkdir("ro_dir", 0755);
+        CHECK("tar mkdir returns EROFS", mkrc == -EROFS || mkrc == EROFS);
+    };
+
+    const std::string tar_path = tdir + "/test.tar";
+    CHECK("write tar file", write_file_bytes(tar_path, tar));
+    verify_tar_fs(tar_path, "open_posix_image_fs auto .tar");
+
+#ifdef FASTFS_HAS_ZLIB
+    // Compress the exact tar into a gzip stream (.tar.gz)
+    auto gzip_compress = [](const std::vector<uint8_t> &in) -> std::vector<uint8_t> {
+        z_stream zs{};
+        if (::deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+            return {};
+        }
+        std::vector<uint8_t> out(in.size() + 256u);
+        zs.next_in = const_cast<Bytef *>(in.data());
+        zs.avail_in = static_cast<uInt>(in.size());
+        zs.next_out = out.data();
+        zs.avail_out = static_cast<uInt>(out.size());
+        const int rc = ::deflate(&zs, Z_FINISH);
+        const size_t written = out.size() - zs.avail_out;
+        ::deflateEnd(&zs);
+        if (rc != Z_STREAM_END) return {};
+        out.resize(written);
+        return out;
+    };
+
+    const std::vector<uint8_t> tgz = gzip_compress(tar);
+    const std::string tgz_path = tdir + "/test.tar.gz";
+    CHECK("write tar.gz file", !tgz.empty() && write_file_bytes(tgz_path, tgz));
+    verify_tar_fs(tgz_path, "open_posix_image_fs auto .tar.gz");
+
+    // Non-TAR gzip must NOT falsely match TarFs
+    const std::string plain_txt = "just plain text, definitely not a tar archive";
+    const std::vector<uint8_t> not_tar_gz = gzip_compress(std::vector<uint8_t>(plain_txt.begin(), plain_txt.end()));
+    const std::string not_tar_path = tdir + "/plain.gz";
+    write_file_bytes(not_tar_path, not_tar_gz);
+    std::string fmt2, err2;
+    auto nt_fs = unionfs_backends::open_posix_image_fs(not_tar_path, "", true, &fmt2, &err2);
+    CHECK("non-tar .gz rejected by probe_port", nt_fs == nullptr);
+    ::unlink(tgz_path.c_str());
+    ::unlink(not_tar_path.c_str());
+#endif
+
+    // Corrupt checksum tar must be rejected
+    std::vector<uint8_t> bad_tar = tar;
+    bad_tar[148] = '9';
+    const std::string bad_tar_path = tdir + "/bad_cksum.tar";
+    write_file_bytes(bad_tar_path, bad_tar);
+    std::string bfmt, berr;
+    auto bad_fs = unionfs_backends::open_posix_image_fs(bad_tar_path, "", true, &bfmt, &berr);
+    CHECK("tar bad checksum rejected", bad_fs == nullptr);
+
+    // Truncated tar (header claims 4096 bytes but file ends at 600 bytes) must not crash
+    std::vector<uint8_t> trunc_tar;
+    append_tar_entry(trunc_tar, "big.bin", '0', std::string(4096, 'A'));
+    trunc_tar.resize(600);
+    const std::string trunc_tar_path = tdir + "/trunc.tar";
+    write_file_bytes(trunc_tar_path, trunc_tar);
+    auto trunc_fs = unionfs_backends::open_posix_image_fs(trunc_tar_path, "tar", true, &bfmt, &berr);
+    if (trunc_fs) {
+        plyfs::PosixStat st{};
+        const int brc = trunc_fs->stat("big.bin", &st);
+        CHECK("truncated tar skips out-of-bounds entry", brc == -ENOENT || brc == ENOENT);
+    } else {
+        CHECK("truncated tar rejected cleanly", true);
+    }
+
+    ::unlink(tar_path.c_str());
+    ::unlink(bad_tar_path.c_str());
+    ::unlink(trunc_tar_path.c_str());
+    ::rmdir(tdir.c_str());
+}
+
+// 6. Pure-MIT SquashFs v4.0 (file + sparse block + symlink) + corrupt/truncated edge cases
+void test_squashfs_posix_and_edges() {
+    std::printf("  [6] Testing pure-MIT SquashFs v4.0 & edge cases...\n");
+    const std::string tdir = make_temp_dir();
+    CHECK("create squashfs temp dir", !tdir.empty());
+    if (tdir.empty()) return;
+
+    // Build minimal SquashFS v4.0 image with uncompressed blocks (flag 0x8000 for meta, 0x01000000 for data):
+    // Layout: [0..96) superblock, [96..96+14) hello.txt data, [inode_table], [dir_table]
+    const std::string hello_body = "SQUASHFS_V4_OK";
+    std::vector<uint8_t> img(96, 0);
+    const uint64_t data_off = img.size();
+    img.insert(img.end(), hello_body.begin(), hello_body.end());
+
+    // Build inode table payload (3 inodes: file #2 at off=0, sparse #3, symlink #4, root dir #1)
+    std::vector<uint8_t> itab;
+    auto push_u16 = [](std::vector<uint8_t> &v, uint16_t x) {
+        v.push_back(static_cast<uint8_t>(x & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+    };
+    auto push_u32 = [](std::vector<uint8_t> &v, uint32_t x) {
+        for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFFu));
+    };
+
+    // Inode 2: Basic File (hello.txt) at offset 0
+    const uint16_t ino_hello_off = static_cast<uint16_t>(itab.size());
+    push_u16(itab, 2); // Basic File
+    push_u16(itab, 0444); push_u16(itab, 0); push_u16(itab, 0);
+    push_u32(itab, 1700000000u); push_u32(itab, 2u);
+    push_u32(itab, static_cast<uint32_t>(data_off)); // blocks_start
+    push_u32(itab, 0xFFFFFFFFu); // no fragment
+    push_u32(itab, 0u);          // frag_offset
+    push_u32(itab, static_cast<uint32_t>(hello_body.size()));
+    push_u32(itab, static_cast<uint32_t>(hello_body.size()) | 0x01000000u); // uncompressed data block
+
+    // Inode 3: Basic File (sparse.bin, 4096 bytes, block_size=0 -> sparse zeros)
+    const uint16_t ino_sparse_off = static_cast<uint16_t>(itab.size());
+    push_u16(itab, 2);
+    push_u16(itab, 0444); push_u16(itab, 0); push_u16(itab, 0);
+    push_u32(itab, 1700000000u); push_u32(itab, 3u);
+    push_u32(itab, static_cast<uint32_t>(data_off));
+    push_u32(itab, 0xFFFFFFFFu);
+    push_u32(itab, 0u);
+    push_u32(itab, 4096u);
+    push_u32(itab, 0u); // sparse zero block
+
+    // Inode 4: Basic Symlink (link.txt -> "hello.txt")
+    const uint16_t ino_sym_off = static_cast<uint16_t>(itab.size());
+    const std::string sym_target = "hello.txt";
+    push_u16(itab, 3); // Basic Symlink
+    push_u16(itab, 0777); push_u16(itab, 0); push_u16(itab, 0);
+    push_u32(itab, 1700000000u); push_u32(itab, 4u);
+    push_u32(itab, 1u); // nlink
+    push_u32(itab, static_cast<uint32_t>(sym_target.size()));
+    itab.insert(itab.end(), sym_target.begin(), sym_target.end());
+
+    // Build directory table payload for root dir (3 entries)
+    std::vector<uint8_t> dtab;
+    push_u32(dtab, 2u); // count - 1 = 2 -> 3 entries
+    push_u32(dtab, 0u); // start_block = 0
+    push_u32(dtab, 2u); // base inode_num
+    auto push_dentry = [&](uint16_t off, uint16_t type, const std::string &nm) {
+        push_u16(dtab, off);
+        push_u16(dtab, 0u); // inode_offset
+        push_u16(dtab, type);
+        push_u16(dtab, static_cast<uint16_t>(nm.size() - 1u));
+        dtab.insert(dtab.end(), nm.begin(), nm.end());
+    };
+    push_dentry(ino_hello_off, 2u, "hello.txt");
+    push_dentry(ino_sparse_off, 2u, "sparse.bin");
+    push_dentry(ino_sym_off, 3u, "link.txt");
+
+    // Inode 1: Basic Dir (root)
+    const uint16_t ino_root_off = static_cast<uint16_t>(itab.size());
+    push_u16(itab, 1); // Basic Dir
+    push_u16(itab, 0555); push_u16(itab, 0); push_u16(itab, 0);
+    push_u32(itab, 1700000000u); push_u32(itab, 1u);
+    push_u32(itab, 0u); // dir_start_block
+    push_u32(itab, 2u); // nlink
+    push_u16(itab, static_cast<uint16_t>(dtab.size() + 3u)); // file_size = bytes + 3
+    push_u16(itab, 0u); // dir_offset
+    push_u32(itab, 1u); // parent_inode
+
+    // Write inode metadata block (uncompressed flag 0x8000)
+    const uint64_t inode_table_start = img.size();
+    push_u16(img, static_cast<uint16_t>(itab.size() | 0x8000u));
+    img.insert(img.end(), itab.begin(), itab.end());
+
+    // Write directory metadata block (uncompressed flag 0x8000)
+    const uint64_t dir_table_start = img.size();
+    push_u16(img, static_cast<uint16_t>(dtab.size() | 0x8000u));
+    img.insert(img.end(), dtab.begin(), dtab.end());
+
+    // Fill 96-byte SquashFS v4.0 superblock
+    wr32_le(img.data() + 0, 0x73717368u); // "hsqs"
+    wr32_le(img.data() + 4, 4u);          // inodes
+    wr32_le(img.data() + 8, 1700000000u);
+    wr32_le(img.data() + 12, 4096u);      // block_size
+    wr32_le(img.data() + 16, 0u);         // fragments
+    wr16_le(img.data() + 20, 1u);         // gzip
+    wr16_le(img.data() + 22, 12u);        // block_log
+    wr16_le(img.data() + 28, 4u);         // major = 4
+    wr16_le(img.data() + 30, 0u);         // minor = 0
+    wr64_le(img.data() + 32, static_cast<uint64_t>(ino_root_off));
+    wr64_le(img.data() + 40, img.size());
+    wr64_le(img.data() + 48, 0xFFFFFFFFFFFFFFFFULL);
+    wr64_le(img.data() + 56, 0xFFFFFFFFFFFFFFFFULL);
+    wr64_le(img.data() + 64, inode_table_start);
+    wr64_le(img.data() + 72, dir_table_start);
+    wr64_le(img.data() + 80, 0xFFFFFFFFFFFFFFFFULL);
+    wr64_le(img.data() + 88, 0xFFFFFFFFFFFFFFFFULL);
+
+    const std::string sq_path = tdir + "/test.sqsh";
+    CHECK("write squashfs image", write_file_bytes(sq_path, img));
+    std::string fmt, err;
+    auto fs = unionfs_backends::open_posix_image_fs(sq_path, "", true, &fmt, &err);
+    CHECK("open_posix_image_fs auto squashfs", fs != nullptr && fmt == "squashfs");
+    if (fs) {
+        void *fh = nullptr;
+        char buf[64]{};
+        size_t got = 0;
+        CHECK("squashfs read hello.txt",
+              fs->open("hello.txt", false, &fh) == 0 &&
+              fs->read(fh, buf, sizeof(buf), 0, &got) == 0 &&
+              std::string(buf, got) == hello_body && fs->close(fh) == 0);
+        std::vector<uint8_t> zbuf(4096, 0xFFu);
+        got = 0;
+        bool all_zero = false;
+        if (fs->open("sparse.bin", false, &fh) == 0 &&
+            fs->read(fh, zbuf.data(), zbuf.size(), 0, &got) == 0 &&
+            fs->close(fh) == 0 && got == 4096u) {
+            all_zero = std::all_of(zbuf.begin(), zbuf.end(), [](uint8_t b) { return b == 0; });
+        }
+        CHECK("squashfs read sparse zero block", all_zero);
+        std::string sym;
+        CHECK("squashfs readlink", fs->readlink("link.txt", &sym) == 0 && sym == "hello.txt");
+        const int mkrc = fs->mkdir("ro_dir", 0755);
+        CHECK("squashfs mkdir returns EROFS", mkrc == -EROFS || mkrc == EROFS);
+    }
+
+    // Edge cases: bad version (v3.0), invalid block_size (5000), unsupported comp (LZO=3), truncated
+    std::vector<uint8_t> bad_ver = img;
+    wr16_le(bad_ver.data() + 28, 3u);
+    const std::string bv_path = tdir + "/bad_ver.sqsh";
+    write_file_bytes(bv_path, bad_ver);
+    CHECK("squashfs v3 rejected", unionfs_backends::open_posix_image_fs(bv_path, "", true, &fmt, &err) == nullptr);
+
+    std::vector<uint8_t> bad_bs = img;
+    wr32_le(bad_bs.data() + 12, 5000u);
+    const std::string bs_path = tdir + "/bad_bs.sqsh";
+    write_file_bytes(bs_path, bad_bs);
+    CHECK("squashfs non-pow2 block_size rejected", unionfs_backends::open_posix_image_fs(bs_path, "squashfs", true, &fmt, &err) == nullptr);
+
+    std::vector<uint8_t> bad_comp = img;
+    wr16_le(bad_comp.data() + 20, 3u); // LZO unsupported
+    const std::string bc_path = tdir + "/bad_comp.sqsh";
+    write_file_bytes(bc_path, bad_comp);
+    CHECK("squashfs unsupported compression rejected", unionfs_backends::open_posix_image_fs(bc_path, "squashfs", true, &fmt, &err) == nullptr);
+
+    std::vector<uint8_t> trunc(64, 0);
+    const std::string tr_path = tdir + "/trunc.sqsh";
+    write_file_bytes(tr_path, trunc);
+    CHECK("squashfs truncated header rejected", unionfs_backends::open_posix_image_fs(tr_path, "squashfs", true, &fmt, &err) == nullptr);
+
+    ::unlink(sq_path.c_str());
+    ::unlink(bv_path.c_str());
+    ::unlink(bs_path.c_str());
+    ::unlink(bc_path.c_str());
+    ::unlink(tr_path.c_str());
+    ::rmdir(tdir.c_str());
+}
+
+// 7. Format registry & SFTP URI error-path checks
+void test_format_registry_and_sftp_edges() {
+    std::printf("  [7] Testing format registry & SFTP URI dispatch edges...\n");
+    CHECK("format hint fat supported", unionfs_backends::is_supported_posix_image_format("fat"));
+    CHECK("format hint fat32 supported", unionfs_backends::is_supported_posix_image_format("fat32"));
+    CHECK("format hint tar supported", unionfs_backends::is_supported_posix_image_format("tar"));
+    CHECK("format hint squashfs supported", unionfs_backends::is_supported_posix_image_format("squashfs"));
+    CHECK("format hint sftp supported", unionfs_backends::is_supported_posix_image_format("sftp"));
+
+    std::string fmt, err;
+    auto bad_sftp = unionfs_backends::open_posix_image_fs("sftp://", "", true, &fmt, &err);
+    CHECK("malformed sftp:// rejected with error", bad_sftp == nullptr && !err.empty());
+}
+
 } // namespace
 
 int main() {
@@ -784,6 +1266,10 @@ int main() {
     test_wim_posix();
     test_http_range_posix();
     test_nested_containers_and_filesystems();
+    test_fat_posix_and_edges();
+    test_tar_posix_and_edges();
+    test_squashfs_posix_and_edges();
+    test_format_registry_and_sftp_edges();
     std::printf("[FA15.11] checks=%d, failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
