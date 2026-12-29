@@ -77,6 +77,7 @@ set(PLYFS_BACKENDS_SOURCES
     "${UNIONFS_ROOT}/src/backends/common/dmg_container.cpp"
     "${UNIONFS_ROOT}/src/backends/common/deflate_checkpoint.cpp"
     "${UNIONFS_ROOT}/src/backends/common/posix_image_factory.cpp"
+    "${UNIONFS_ROOT}/src/backends/common/posix_plugin_loader.cpp"
     "${UNIONFS_ROOT}/src/backends/sftp/sftp_uri.cpp"
     "${UNIONFS_ROOT}/src/backends/iso/iso9660_fs.cpp"
     "${UNIONFS_ROOT}/src/backends/udf/udf_fs.cpp"
@@ -172,6 +173,7 @@ endif()
 if(PLYFS_BACKENDS_INSTALL)
     include(CMakePackageConfigHelpers)
     install(FILES "${UNIONFS_ROOT}/src/backends/common/posix_image_factory.h"
+                  "${UNIONFS_ROOT}/src/backends/common/posix_plugin_loader.h"
                   "${UNIONFS_ROOT}/src/backends/common/block_image_port.h"
                   "${UNIONFS_ROOT}/src/backends/common/http_range_port.h"
                   "${UNIONFS_ROOT}/src/backends/common/network_url_auth.h"

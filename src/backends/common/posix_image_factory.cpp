@@ -1,4 +1,5 @@
 #include "posix_image_factory.h"
+#include "posix_plugin_loader.h"
 #include "android_container.h"
 #include "block_image_port.h"
 #include "dmg_container.h"
@@ -272,7 +273,7 @@ bool is_supported_posix_image_format(const std::string &hint_lower) noexcept {
     return h == "image" || h == "iso" || h == "udf" || h == "asar" ||
            h == "wim" || h == "zip" || h == "ext2" || h == "ext3" || h == "ext4" ||
            h == "exfat" || h == "erofs" || h == "f2fs" || h == "apfs" ||
-           h == "btrfs" || h == "xfs" || h == "fat" || h == "fat12" || h == "fat16" || h == "fat32" || h == "squashfs" || h == "sqsh" || h == "tar" || h == "tgz" || h == "txz" || h == "tzst" || h == "tbz2" || h == "webdav" || h == "dav" || h == "sftp";
+           h == "btrfs" || h == "xfs" || h == "fat" || h == "fat12" || h == "fat16" || h == "fat32" || h == "squashfs" || h == "sqsh" || h == "tar" || h == "tgz" || h == "txz" || h == "tzst" || h == "tbz2" || h == "webdav" || h == "dav" || h == "sftp" || is_plugin_supported_format(h);
 }
 
 std::unique_ptr<plyfs::PosixFsOps> open_posix_image_fs(
@@ -416,6 +417,36 @@ std::unique_ptr<plyfs::PosixFsOps> open_posix_image_fs(
                         low_path.compare(low_path.size() - 4u, 4u, ".esd") == 0 ||
                         low_path.compare(low_path.size() - 4u, 4u, ".swm") == 0)) {
                 fmt = "wim";
+            }
+        }
+    }
+
+    // Try external .so/.dylib plugins if explicit hint matches a plugin or built-in detection found nothing
+    {
+        const bool try_plugin =
+            (!auto_detect && is_plugin_supported_format(fmt)) ||
+            (auto_detect && fmt.empty());
+        if (try_plugin) {
+            std::array<uint8_t, 4096> phead{};
+            const size_t ph_len = static_cast<size_t>(std::min<uint64_t>(phead.size(), port->size()));
+            if (ph_len > 0) {
+                (void)port->pread(phead.data(), ph_len, 0);
+            }
+            std::string plug_fmt;
+            std::string plug_err;
+            auto plug_fs = open_via_posix_plugins(
+                clean_spec, auto_detect ? "" : fmt, readonly,
+                phead.data(), ph_len, &plug_fmt, &plug_err);
+            if (plug_fs) {
+                if (detected_format_out) *detected_format_out = plug_fmt;
+                if (plug_fs->is_readonly()) {
+                    return std::make_unique<plyfs::CachedPosixFsOps>(std::move(plug_fs));
+                }
+                return plug_fs;
+            }
+            if (!auto_detect && !plug_err.empty()) {
+                if (error_out) *error_out = plug_err;
+                return nullptr;
             }
         }
     }
