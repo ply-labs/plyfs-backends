@@ -277,7 +277,8 @@ const char *detect_compression_magic(const uint8_t *head, size_t n) noexcept {
 bool peek_decompressed_512(unionfs_backends::BlockImagePort &port,
                            const char *kind,
                            uint8_t out512[kTarBlockSize]) noexcept {
-    const size_t in_len = static_cast<size_t>(std::min<uint64_t>(port.size(), 65536u));
+    const uint64_t max_peek = (std::strcmp(kind, "bzip2") == 0) ? 1048576u : 262144u;
+    const size_t in_len = static_cast<size_t>(std::min<uint64_t>(port.size(), max_peek));
     if (in_len == 0) return false;
     std::vector<uint8_t> in_buf(in_len);
     if (!port.pread(in_buf.data(), in_len, 0)) return false;
