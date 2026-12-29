@@ -13,6 +13,11 @@
 #include "../btrfs/btrfs_fs.h"
 #include "../erofs/erofs_fs.h"
 #include "../exfat/exfat_fs.h"
+#include "../fat/fat_fs.h"
+#include "../sftp/sftp_uri.h"
+#ifdef PLYFS_BACKENDS_HAS_SFTP
+#include "../sftp/sftp_fs.h"
+#endif
 #include "../ext2/ext2_fs.h"
 #include "../f2fs/f2fs_fs.h"
 #include "../iso/iso9660_fs.h"
@@ -167,6 +172,9 @@ std::string detect_fs_magic_format(BlockImagePort &port) {
         std::memcmp(head.data() + 3u, "EXFAT   ", 8u) == 0) {
         return "exfat";
     }
+    if (fat_backend::FatFs::probe_port(port)) {
+        return "fat";
+    }
     if (asar_backend::AsarFs::probe_port(port)) {
         return "asar";
     }
@@ -205,6 +213,9 @@ std::unique_ptr<plyfs::PosixFsOps> instantiate_fs(std::unique_ptr<BlockImagePort
     } else if (fmt == "exfat") {
         auto p = std::make_unique<exfat_backend::ExfatFs>(std::move(port));
         if (p->is_loaded()) fs = std::move(p);
+    } else if (fmt == "fat" || fmt == "fat12" || fmt == "fat16" || fmt == "fat32") {
+        auto p = std::make_unique<fat_backend::FatFs>(std::move(port));
+        if (p->is_loaded()) fs = std::move(p);
     } else if (fmt == "apfs") {
         auto p = std::make_unique<apfs_backend::ApfsFs>(std::move(port));
         if (p->is_loaded()) fs = std::move(p);
@@ -239,7 +250,7 @@ bool is_supported_posix_image_format(const std::string &hint_lower) noexcept {
     return h == "image" || h == "iso" || h == "udf" || h == "asar" ||
            h == "wim" || h == "zip" || h == "ext2" || h == "ext3" || h == "ext4" ||
            h == "exfat" || h == "erofs" || h == "f2fs" || h == "apfs" ||
-           h == "btrfs" || h == "xfs" || h == "webdav" || h == "dav";
+           h == "btrfs" || h == "xfs" || h == "fat" || h == "fat12" || h == "fat16" || h == "fat32" || h == "webdav" || h == "dav" || h == "sftp";
 }
 
 std::unique_ptr<plyfs::PosixFsOps> open_posix_image_fs(
@@ -261,6 +272,28 @@ std::unique_ptr<plyfs::PosixFsOps> open_posix_image_fs(
     extract_wim_img_specifier(spec_utf8, &clean_spec, &wim_img_idx);
 
     const std::string hint_low = to_lower_ascii(format_hint);
+    if (hint_low == "sftp" || sftp_backend::is_sftp_uri(clean_spec)) {
+#ifdef PLYFS_BACKENDS_HAS_SFTP
+        sftp_backend::SftpUriSpec sftp_spec{};
+        std::string uri_err;
+        if (!sftp_backend::parse_sftp_uri(clean_spec, &sftp_spec, &uri_err)) {
+            if (error_out) *error_out = uri_err.empty() ? "invalid sftp URI" : uri_err;
+            return nullptr;
+        }
+        if (readonly) sftp_spec.read_only = true;
+        auto sftp = std::make_unique<sftp_backend::SftpFs>(sftp_spec);
+        if (sftp->is_open()) {
+            if (detected_format_out) *detected_format_out = "sftp";
+            return sftp;
+        }
+        if (error_out) *error_out = sftp->last_error().empty() ? "failed to open sftp backend" : sftp->last_error();
+        return nullptr;
+#else
+        if (error_out) *error_out = "SFTP backend not enabled in this build (libssh2 not linked)";
+        return nullptr;
+#endif
+    }
+
     if (hint_low == "webdav" || hint_low == "dav" ||
         (is_webdav_url_utf8(clean_spec) && !clean_spec.empty() && clean_spec.back() == '/')) {
         auto dav = std::make_unique<webdav_backend::WebDavFs>(clean_spec, readonly, http_opts);
