@@ -92,6 +92,8 @@ set(PLYFS_BACKENDS_SOURCES
     "${UNIONFS_ROOT}/src/backends/apfs/apfs_fs.cpp"
     "${UNIONFS_ROOT}/src/backends/btrfs/btrfs_fs.cpp"
     "${UNIONFS_ROOT}/src/backends/xfs/xfs_fs.cpp"
+    "${UNIONFS_ROOT}/src/backends/tar/tar_fs.cpp"
+    "${UNIONFS_ROOT}/src/backends/squashfs/squashfs_fs.cpp"
 )
 if(LIBSSH2_INCLUDE_DIR AND LIBSSH2_LIBRARY)
     list(APPEND PLYFS_BACKENDS_SOURCES
@@ -102,7 +104,7 @@ endif()
 # 边界检查：确保不引入 GPL 组件、archive(Win32) 或 Win32 前端目录
 foreach(_s IN LISTS PLYFS_BACKENDS_SOURCES)
     file(RELATIVE_PATH _rel "${UNIONFS_ROOT}" "${_s}")
-    if(NOT _rel MATCHES "^src/backends/(common|sftp|iso|udf|asar|zip|webdav|erofs|f2fs|wim|ext2|exfat|fat|apfs|btrfs|xfs)/")
+    if(NOT _rel MATCHES "^src/backends/(common|sftp|iso|udf|asar|zip|webdav|erofs|f2fs|wim|ext2|exfat|fat|apfs|btrfs|xfs|tar|squashfs)/")
         message(FATAL_ERROR "plyfs-backends-only 包含越界源文件: ${_s}")
     endif()
 endforeach()

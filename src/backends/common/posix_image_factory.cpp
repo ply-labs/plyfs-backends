@@ -25,6 +25,8 @@
 #include "../wim/wim_fs.h"
 #include "../xfs/xfs_fs.h"
 #include "../zip/zip_fs.h"
+#include "../tar/tar_fs.h"
+#include "../squashfs/squashfs_fs.h"
 #include "vfsbridge/cached_posix_fs_ops.h"
 #include "vfsbridge/posix_backend_adapter.h"
 
@@ -157,6 +159,9 @@ std::string detect_fs_magic_format(BlockImagePort &port) {
     if (head_read >= 1028u && rd32_le(head.data() + 1024u) == 0xE0F5E1E2u) {
         return "erofs";
     }
+    if (squashfs_backend::SquashFs::probe_port(port)) {
+        return "squashfs";
+    }
     if (f2fs_backend::F2fsFs::probe_port(port)) {
         return "f2fs";
     }
@@ -180,6 +185,9 @@ std::string detect_fs_magic_format(BlockImagePort &port) {
     }
     if (zip_backend::ZipFs::probe_port(port)) {
         return "zip";
+    }
+    if (tar_backend::TarFs::probe_port(port)) {
+        return "tar";
     }
     return {};
 }
@@ -225,6 +233,20 @@ std::unique_ptr<plyfs::PosixFsOps> instantiate_fs(std::unique_ptr<BlockImagePort
     } else if (fmt == "xfs") {
         auto p = std::make_unique<xfs_backend::XfsFs>(std::move(port));
         if (p->is_loaded()) fs = std::move(p);
+    } else if (fmt == "squashfs" || fmt == "sqsh") {
+        auto p = std::make_unique<squashfs_backend::SquashFs>(std::move(port));
+        if (p->is_loaded()) {
+            fs = std::move(p);
+        } else if (error_out && !p->last_error().empty()) {
+            *error_out = p->last_error();
+        }
+    } else if (fmt == "tar" || fmt == "tgz" || fmt == "txz" || fmt == "tzst" || fmt == "tbz2") {
+        auto p = std::make_unique<tar_backend::TarFs>(std::move(port));
+        if (p->is_loaded()) {
+            fs = std::move(p);
+        } else if (error_out && !p->last_error().empty()) {
+            *error_out = p->last_error();
+        }
     } else if (fmt == "zip") {
         auto p = std::make_unique<zip_backend::ZipFs>(std::move(port));
         if (p->is_loaded()) {
@@ -250,7 +272,7 @@ bool is_supported_posix_image_format(const std::string &hint_lower) noexcept {
     return h == "image" || h == "iso" || h == "udf" || h == "asar" ||
            h == "wim" || h == "zip" || h == "ext2" || h == "ext3" || h == "ext4" ||
            h == "exfat" || h == "erofs" || h == "f2fs" || h == "apfs" ||
-           h == "btrfs" || h == "xfs" || h == "fat" || h == "fat12" || h == "fat16" || h == "fat32" || h == "webdav" || h == "dav" || h == "sftp";
+           h == "btrfs" || h == "xfs" || h == "fat" || h == "fat12" || h == "fat16" || h == "fat32" || h == "squashfs" || h == "sqsh" || h == "tar" || h == "tgz" || h == "txz" || h == "tzst" || h == "tbz2" || h == "webdav" || h == "dav" || h == "sftp";
 }
 
 std::unique_ptr<plyfs::PosixFsOps> open_posix_image_fs(
