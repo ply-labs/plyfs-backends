@@ -38,13 +38,16 @@
 | **文件系统** | UDF 1.02–2.60 | `udf` | MIT | Win / Linux / macOS | **Fuzzed**（1M） |
 | **文件系统** | Windows WIM | `wim` | MIT | Win / Linux / macOS | **Fuzzed**（1M） |
 | **文件系统** | Electron ASAR | `asar` | MIT | Win / Linux / macOS | **Fuzzed**（1M） |
-| **文件系统** | FAT32 / FAT16（可写） | `fat` | MIT | Win / Linux / macOS | Beta |
-| **文件系统** | SquashFS | `squashfs` + `libsquash` | MIT + BSD-2-Clause / Unlicense | Win / Linux / macOS | Beta |
-| **归档** | 可写 ZIP / TAR（可选 `libarchive`） | `zip` / `archive_basic` | MIT | Win / Linux / macOS | Beta |
+| **文件系统** | FAT32 / FAT16（Win 支持可写） | `fat` | MIT | Win / Linux / macOS | Beta（只读）· Experimental（Win `--rw`） |
+| **文件系统** | SquashFS（v4.0：`gzip`/`xz`/`lz4`/`zstd`） | `squashfs` | MIT | Win / Linux / macOS | Beta |
+| **归档** | 可写 ZIP（`Store`/`Deflate`/`Zstd`，ZIP64） | `zip` | MIT | Win / Linux / macOS | Beta（只读）· Experimental（`--rw`） |
+| **归档** | TAR / `.tar.{gz,zst,xz,bz2}` | `tar` / `archive_basic` | MIT | Win / Linux / macOS | Beta |
+| **远程文件系统** | SFTP / SSHFS（`sftp://`） | `sftp`（+ `libssh2`） | MIT（+ BSD-3-Clause `libssh2`） | Win / Linux / macOS | Beta（只读）· Experimental（`--rw`） |
+| **插件 ABI** | 动态 `.so` 外部插件发现（`plyfs_posix_plugin_v1`） | `common/posix_plugin_loader` | MIT | Linux / macOS | Beta |
 | **扩展后端** | Git 对象/Pack（分离头时钟与 stat 预填） | `git-backend` | MIT | Win / Linux | Beta |
 | **扩展合集** | DwarFS / NTFS / Ext4 读写 | `plyfs-plugins-gpl` 仓 | GPLv2+ / GPLv3 / LGPLv3 | Windows | Beta |
 
-> 支持任意多层容器链自动级联解析，例如 `HTTPS Range -> QCOW2 -> GPT -> Ext2` 或 `Compressed DMG -> GPT -> APFS`。
+> 支持任意多层容器链自动级联解析（例如 `HTTPS Range -> QCOW2 -> GPT -> Ext2` 或 `Compressed DMG -> GPT -> APFS`），并通过 `common/posix_plugin_loader` 自动扫描 `PLYFS_PLUGIN_DIR` 与标准插件目录中的动态 `.so` 外部插件。
 
 ## 依赖已安装 `plyfs` 构建
 
@@ -58,10 +61,11 @@ cmake --build build && ctest --test-dir build --output-on-failure
 仓库自带 [`assets/demo-qcow2-iso.qcow2`](assets/demo-qcow2-iso.qcow2)（`QCOW2 v3 -> GPT -> ISO9660` 复合镜像），安装 [`plyfs`](https://github.com/plyfs/plyfs/releases) 运行时（Windows：`irm https://plyfs.github.io/install.ps1 | iex`；Linux：`curl -fsSL https://plyfs.github.io/install.sh | sh`）后即可零门槛试玩：
 
 ```bash
-plyfs inspect assets/demo-qcow2-iso.qcow2
+plyfs inspect assets/demo-qcow2-iso.qcow2                       # Windows / Linux / macOS（免驱动/免 FUSE）
 plyfs mount assets/demo-qcow2-iso.qcow2#part=1 /tmp/plyfs-mnt   # Linux FUSE3
+mount -t plyfs assets/demo-qcow2-iso.qcow2 /tmp/plyfs-mnt       # Linux 标准 mount(8) / /etc/fstab（mount.plyfs）
 ```
 
 ## 投票决定 Wave-2 优先方向
 
-随着 **CowGit + WinFsp FSMonitor v2 + `.plyenv` DwarFS 依赖快照**、**Seekable Zstd**、**可写 ZIP/VHDX/FAT32** 与 **现代 SFTP/SSHFS** 已在 `v0.4.0` 落地，欢迎在 GitHub Discussions 置顶投票中选择下一波优先特性（**PlyFS 桌面端 GUI**、**macOS `FSKit` 原生挂载**、**固实压缩包高速随机读** 或更多文件系统支持）！
+随着 **CowGit + WinFsp FSMonitor v2 + `.plyenv` DwarFS 依赖快照**、**Seekable Zstd**、**可写 ZIP/VHDX/FAT32** 与 **现代 SFTP/SSHFS** 已在 `v0.5.9` 落地，欢迎在 GitHub Discussions 置顶投票中选择下一波优先特性（**PlyFS 桌面端 GUI**、**macOS `FSKit` 原生挂载**、**固实压缩包高速随机读** 或更多文件系统支持）！

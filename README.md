@@ -38,13 +38,16 @@
 | **Filesystem** | UDF 1.02–2.60 | `udf` | MIT | Win / Linux / macOS | **Fuzzed** (1M) |
 | **Filesystem** | Windows WIM | `wim` | MIT | Win / Linux / macOS | **Fuzzed** (1M) |
 | **Filesystem** | Electron ASAR | `asar` | MIT | Win / Linux / macOS | **Fuzzed** (1M) |
-| **Filesystem** | FAT32 / FAT16 (writable) | `fat` | MIT | Win / Linux / macOS | Beta |
-| **Filesystem** | SquashFS | `squashfs` + `libsquash` | MIT + BSD-2-Clause / Unlicense | Win / Linux / macOS | Beta |
-| **Archive** | Writable ZIP / TAR (+ opt. `libarchive`) | `zip` / `archive_basic` | MIT | Win / Linux / macOS | Beta |
+| **Filesystem** | FAT32 / FAT16 (writable on Win) | `fat` | MIT | Win / Linux / macOS | Beta (RO) · Experimental (`--rw` Win) |
+| **Filesystem** | SquashFS (v4.0: `gzip`/`xz`/`lz4`/`zstd`) | `squashfs` | MIT | Win / Linux / macOS | Beta |
+| **Archive** | Writable ZIP (`Store`/`Deflate`/`Zstd`, ZIP64) | `zip` | MIT | Win / Linux / macOS | Beta (RO) · Experimental (`--rw`) |
+| **Archive** | TAR / `.tar.{gz,zst,xz,bz2}` | `tar` / `archive_basic` | MIT | Win / Linux / macOS | Beta |
+| **Remote FS** | SFTP / SSHFS (`sftp://`) | `sftp` (+ `libssh2`) | MIT (+ BSD-3-Clause `libssh2`) | Win / Linux / macOS | Beta (RO) · Experimental (`--rw`) |
+| **Plugin ABI** | Dynamic `.so` External Plugins (`plyfs_posix_plugin_v1`) | `common/posix_plugin_loader` | MIT | Linux / macOS | Beta |
 | **VCS FS** | Git Tree / Pack (detached clock + stat priming) | `git-backend` | MIT | Win / Linux | Beta |
 | **Optional GPL** | DwarFS / NTFS / Ext4-rw | `plyfs-plugins-gpl` repo | GPLv2+ / GPLv3 / LGPLv3 | Windows | Beta |
 
-> **Chained mounts work out of the box**: e.g., `HTTPS Range -> QCOW2 -> GPT -> Ext2` or `Compressed DMG -> GPT -> APFS`, unified by `common/posix_image_factory.cpp`.
+> **Chained mounts & dynamic plugins work out of the box**: e.g., `HTTPS Range -> QCOW2 -> GPT -> Ext2` or `Compressed DMG -> GPT -> APFS`, unified by `common/posix_image_factory.cpp` with automatic `.so` plugin discovery via `PLYFS_PLUGIN_DIR` and standard plugin directories.
 
 ## Build Against Installed `plyfs` (Linux / macOS)
 
@@ -61,14 +64,15 @@ ctest --test-dir build --output-on-failure
 This repo bundles [`assets/demo-qcow2-iso.qcow2`](assets/demo-qcow2-iso.qcow2) (`QCOW2 v3 -> GPT -> ISO9660`). With the [`plyfs`](https://github.com/plyfs/plyfs/releases) runtime installed (`irm https://plyfs.github.io/install.ps1 | iex` or `scoop bucket add plyfs https://github.com/plyfs/scoop-bucket && scoop install plyfs` on Windows, `curl -fsSL https://plyfs.github.io/install.sh | sh` on Linux):
 
 ```bash
-plyfs inspect assets/demo-qcow2-iso.qcow2                       # Windows (zero driver needed)
+plyfs inspect assets/demo-qcow2-iso.qcow2                       # Windows / Linux / macOS (zero driver/FUSE needed)
 plyfs mount assets/demo-qcow2-iso.qcow2#part=1 /tmp/plyfs-mnt   # Linux FUSE3
+mount -t plyfs assets/demo-qcow2-iso.qcow2 /tmp/plyfs-mnt       # Linux standard mount(8) / /etc/fstab (mount.plyfs)
 ```
 
 ## Write Your Own 50-Line Backend
 
-Implement `plyfs::PosixFsOps` and wrap with `plyfs::PosixBackendAdapter`; see the standalone template in `plyfs/examples/custom-fs-plugin/minimal_fs_plugin.cpp`.
+Implement `plyfs::PosixFsOps` and wrap with `plyfs::PosixBackendAdapter` (or export `plyfs_posix_plugin_v1` in a shared `.so` placed in `PLYFS_PLUGIN_DIR` for zero-recompile discovery on Linux/macOS); see the standalone template in `plyfs/examples/custom-fs-plugin/minimal_fs_plugin.cpp`.
 
 ## Vote on the Wave-2 Roadmap
 
-With **CowGit + WinFsp FSMonitor v2 + `.plyenv` DwarFS snapshots**, **Seekable Zstd**, **writable ZIP/VHDX/FAT32**, and **Modern SFTP/SSHFS** shipped in `v0.4.0`, vote in GitHub Discussions on what to prioritize next: **PlyFS Desktop GUI**, **macOS `FSKit`**, **solid-archive (`7z`/`RAR5`) fast random-read**, or additional filesystems!
+With **CowGit + WinFsp FSMonitor v2 + `.plyenv` DwarFS snapshots**, **Seekable Zstd**, **writable ZIP/VHDX/FAT32**, and **Modern SFTP/SSHFS** shipped in `v0.5.9`, vote in GitHub Discussions on what to prioritize next: **PlyFS Desktop GUI**, **macOS `FSKit`**, **solid-archive (`7z`/`RAR5`) fast random-read**, or additional filesystems!
