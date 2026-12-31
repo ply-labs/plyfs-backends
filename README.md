@@ -4,9 +4,9 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-[Website](https://plyfs.github.io) | [Core CLI](https://github.com/plyfs/plyfs) | [CLI Guide](https://github.com/plyfs/plyfs/blob/main/docs/CLI.md) | [Security](SECURITY.md) | [Contributing](CONTRIBUTING.md) | [Changelog](CHANGELOG.md)
+[Website](https://ply-labs.github.io) | [Core CLI](https://github.com/ply-labs/plyfs) | [CLI Guide](https://github.com/ply-labs/plyfs/blob/main/docs/CLI.md) | [Security](SECURITY.md) | [Contributing](CONTRIBUTING.md) | [Changelog](CHANGELOG.md)
 
-> **Looking for ready-to-run CLI tools (`plyfs` / `plyfs.exe`) and prebuilt MIT / Full-GPL archives?** Head directly to [**plyfs Releases**](https://github.com/plyfs/plyfs/releases). This repository (`plyfs-backends`) holds the pure-MIT C++ parser library linking `plyfs::plyfs`.
+> **Looking for ready-to-run CLI tools (`plyfs` / `plyfs.exe`) and prebuilt MIT / Full-GPL archives?** Head directly to [**plyfs Releases**](https://github.com/ply-labs/plyfs/releases). This repository (`plyfs-backends`) holds the pure-MIT C++ parser library linking `plyfs::plyfs`.
 
 ![plyfs Live Demo (Animated WebP)](assets/demo-wave1.webp)
 
@@ -61,7 +61,7 @@ ctest --test-dir build --output-on-failure
 
 ## 2-Line Compound Image Playground (14 KB Demo)
 
-This repo bundles [`assets/demo-qcow2-iso.qcow2`](assets/demo-qcow2-iso.qcow2) (`QCOW2 v3 -> GPT -> ISO9660`). With the [`plyfs`](https://github.com/plyfs/plyfs/releases) runtime installed (`irm https://plyfs.github.io/install.ps1 | iex` or `scoop bucket add plyfs https://github.com/plyfs/scoop-bucket && scoop install plyfs` on Windows, `curl -fsSL https://plyfs.github.io/install.sh | sh` on Linux):
+This repo bundles [`assets/demo-qcow2-iso.qcow2`](assets/demo-qcow2-iso.qcow2) (`QCOW2 v3 -> GPT -> ISO9660`). With the [`plyfs`](https://github.com/ply-labs/plyfs/releases) runtime installed (`irm https://ply-labs.github.io/install.ps1 | iex` or `scoop bucket add plyfs https://github.com/ply-labs/scoop-bucket && scoop install plyfs` on Windows, `curl -fsSL https://ply-labs.github.io/install.sh | sh` on Linux):
 
 ```bash
 plyfs inspect assets/demo-qcow2-iso.qcow2                       # Windows / Linux / macOS (zero driver/FUSE needed)
@@ -75,4 +75,4 @@ Implement `plyfs::PosixFsOps` and wrap with `plyfs::PosixBackendAdapter` (or exp
 
 ## Vote on the Wave-2 Roadmap
 
-With **CowGit + WinFsp FSMonitor v2 + `.plyenv` DwarFS snapshots**, **Seekable Zstd**, **writable ZIP/VHDX/FAT32**, and **Modern SFTP/SSHFS** shipped in `v0.5.9`, vote in GitHub Discussions on what to prioritize next: **PlyFS Desktop GUI**, **macOS `FSKit`**, **solid-archive (`7z`/`RAR5`) fast random-read**, or additional filesystems!
+With **CowGit + WinFsp FSMonitor v2 + `.plyenv` DwarFS snapshots**, **Seekable Zstd**, **writable ZIP/VHDX/FAT32**, and **Modern SFTP/SSHFS** shipped in `v0.7.2`, vote in GitHub Discussions on what to prioritize next: **PlyFS Desktop GUI**, **macOS `FSKit`**, **solid-archive (`7z`/`RAR5`) fast random-read**, or additional filesystems!

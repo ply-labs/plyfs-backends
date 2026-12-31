@@ -4,9 +4,9 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-[官网](https://plyfs.github.io) | [核心 CLI 仓库](https://github.com/plyfs/plyfs) | [命令行指南](https://github.com/plyfs/plyfs/blob/main/docs/CLI.zh-CN.md) | [安全策略](SECURITY.md) | [贡献指南](CONTRIBUTING.md) | [更新日志](CHANGELOG.md)
+[官网](https://ply-labs.github.io) | [核心 CLI 仓库](https://github.com/ply-labs/plyfs) | [命令行指南](https://github.com/ply-labs/plyfs/blob/main/docs/CLI.zh-CN.md) | [安全策略](SECURITY.md) | [贡献指南](CONTRIBUTING.md) | [更新日志](CHANGELOG.md)
 
-> **只想直接使用现成命令行工具（`plyfs` / `plyfs.exe`）与 MIT / Full-GPL 发行包？** 请直达 [**plyfs Releases**](https://github.com/plyfs/plyfs/releases)。本仓（`plyfs-backends`）提供基于 `plyfs::plyfs` 的纯 MIT 解析器库。
+> **只想直接使用现成命令行工具（`plyfs` / `plyfs.exe`）与 MIT / Full-GPL 发行包？** 请直达 [**plyfs Releases**](https://github.com/ply-labs/plyfs/releases)。本仓（`plyfs-backends`）提供基于 `plyfs::plyfs` 的纯 MIT 解析器库。
 
 ![plyfs 实机演示（Animated WebP）](assets/demo-wave1.webp)
 
@@ -58,7 +58,7 @@ cmake --build build && ctest --test-dir build --output-on-failure
 
 ## 两行命令体验复合镜像（仅 14 KB 示例包）
 
-仓库自带 [`assets/demo-qcow2-iso.qcow2`](assets/demo-qcow2-iso.qcow2)（`QCOW2 v3 -> GPT -> ISO9660` 复合镜像），安装 [`plyfs`](https://github.com/plyfs/plyfs/releases) 运行时（Windows：`irm https://plyfs.github.io/install.ps1 | iex`；Linux：`curl -fsSL https://plyfs.github.io/install.sh | sh`）后即可零门槛试玩：
+仓库自带 [`assets/demo-qcow2-iso.qcow2`](assets/demo-qcow2-iso.qcow2)（`QCOW2 v3 -> GPT -> ISO9660` 复合镜像），安装 [`plyfs`](https://github.com/ply-labs/plyfs/releases) 运行时（Windows：`irm https://ply-labs.github.io/install.ps1 | iex`；Linux：`curl -fsSL https://ply-labs.github.io/install.sh | sh`）后即可零门槛试玩：
 
 ```bash
 plyfs inspect assets/demo-qcow2-iso.qcow2                       # Windows / Linux / macOS（免驱动/免 FUSE）
@@ -68,4 +68,4 @@ mount -t plyfs assets/demo-qcow2-iso.qcow2 /tmp/plyfs-mnt       # Linux 标准 m
 
 ## 投票决定 Wave-2 优先方向
 
-随着 **CowGit + WinFsp FSMonitor v2 + `.plyenv` DwarFS 依赖快照**、**Seekable Zstd**、**可写 ZIP/VHDX/FAT32** 与 **现代 SFTP/SSHFS** 已在 `v0.5.9` 落地，欢迎在 GitHub Discussions 置顶投票中选择下一波优先特性（**PlyFS 桌面端 GUI**、**macOS `FSKit` 原生挂载**、**固实压缩包高速随机读** 或更多文件系统支持）！
+随着 **CowGit + WinFsp FSMonitor v2 + `.plyenv` DwarFS 依赖快照**、**Seekable Zstd**、**可写 ZIP/VHDX/FAT32** 与 **现代 SFTP/SSHFS** 已在 `v0.7.2` 落地，欢迎在 GitHub Discussions 置顶投票中选择下一波优先特性（**PlyFS 桌面端 GUI**、**macOS `FSKit` 原生挂载**、**固实压缩包高速随机读** 或更多文件系统支持）！
