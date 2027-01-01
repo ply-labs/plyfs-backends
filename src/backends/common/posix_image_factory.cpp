@@ -8,6 +8,7 @@
 #include "partition_container.h"
 #include "virtual_disk_container.h"
 #include "../webdav/webdav_fs.h"
+#include "../rclone/rclone_fs.h"
 
 #include "../apfs/apfs_fs.h"
 #include "../asar/asar_fs.h"
@@ -273,7 +274,7 @@ bool is_supported_posix_image_format(const std::string &hint_lower) noexcept {
     return h == "image" || h == "iso" || h == "udf" || h == "asar" ||
            h == "wim" || h == "zip" || h == "ext2" || h == "ext3" || h == "ext4" ||
            h == "exfat" || h == "erofs" || h == "f2fs" || h == "apfs" ||
-           h == "btrfs" || h == "xfs" || h == "fat" || h == "fat12" || h == "fat16" || h == "fat32" || h == "squashfs" || h == "sqsh" || h == "tar" || h == "tgz" || h == "txz" || h == "tzst" || h == "tbz2" || h == "webdav" || h == "dav" || h == "sftp" || is_plugin_supported_format(h);
+           h == "btrfs" || h == "xfs" || h == "fat" || h == "fat12" || h == "fat16" || h == "fat32" || h == "squashfs" || h == "sqsh" || h == "tar" || h == "tgz" || h == "txz" || h == "tzst" || h == "tbz2" || h == "webdav" || h == "dav" || h == "sftp" || h == "rclone" || is_plugin_supported_format(h);
 }
 
 std::unique_ptr<plyfs::PosixFsOps> open_posix_image_fs(
@@ -315,6 +316,16 @@ std::unique_ptr<plyfs::PosixFsOps> open_posix_image_fs(
         if (error_out) *error_out = "SFTP backend not enabled in this build (libssh2 not linked)";
         return nullptr;
 #endif
+    }
+
+    if (hint_low == "rclone" || rclone_backend::is_rclone_uri(clean_spec)) {
+        auto rc = std::make_unique<rclone_backend::RcloneFs>(clean_spec, /*read_only=*/true, http_opts);
+        if (rc->is_loaded()) {
+            if (detected_format_out) *detected_format_out = "rclone";
+            return std::make_unique<plyfs::CachedPosixFsOps>(std::move(rc));
+        }
+        if (error_out) *error_out = rc->last_error().empty() ? "failed to open rclone backend" : rc->last_error();
+        return nullptr;
     }
 
     if (hint_low == "webdav" || hint_low == "dav" ||
