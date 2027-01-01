@@ -31,10 +31,10 @@ struct RcloneUriSpec {
     std::string remote_target;
     /// Optional explicit rclone config file (`?config=...` or `PLYFS_RCLONE_CONFIG`).
     std::string config_path;
-    /// Optional custom rclone executable path (`PLYFS_RCLONE_BIN`, default `"rclone"`).
+    /// Optional custom rclone executable path (`PLYFS_RCLONE_BIN`, default `"rclone"` / `"rclone.exe"`).
     std::string rclone_bin;
     /// True if using on-the-fly `:backend:` syntax (defaults to `--config /dev/null`
-    /// when `config_path` is empty so host rclone.conf is not required).
+    /// or `--config NUL` on Windows when `config_path` is empty so host rclone.conf is not required).
     bool is_on_the_fly_backend = false;
 };
 
@@ -81,7 +81,12 @@ private:
     std::string uri_utf8_;
     RcloneUriSpec spec_;
     std::unique_ptr<webdav_backend::WebDavFs> inner_;
+#if defined(_WIN32)
+    void *child_proc_ = nullptr;
+    void *child_job_ = nullptr;
+#else
     int64_t child_pid_ = -1;
+#endif
     bool loaded_ = false;
     mutable std::mutex err_mu_;
     mutable std::string last_error_;

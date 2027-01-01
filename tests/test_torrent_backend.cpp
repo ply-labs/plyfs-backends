@@ -2,15 +2,29 @@
 #include "torrent/torrent_fs.h"
 #include "vfsbridge/posix_backend_adapter.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -42,21 +56,34 @@ class LoopbackRangeServer {
 public:
     explicit LoopbackRangeServer(std::vector<uint8_t> payload)
         : payload_(std::move(payload)) {
+#if defined(_WIN32)
+        WSADATA wsa{};
+        (void)WSAStartup(MAKEWORD(2, 2), &wsa);
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listen_fd_ == INVALID_SOCKET) return;
+        const char one = 1;
+        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#else
         listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
         if (listen_fd_ < 0) return;
         int one = 1;
         ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#endif
         struct sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.sin_port = 0;
-        if (::bind(listen_fd_, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0 ||
+        if (::bind(listen_fd_, reinterpret_cast<struct sockaddr *>(&addr), static_cast<int>(sizeof(addr))) != 0 ||
             ::listen(listen_fd_, 8) != 0) {
-            ::close(listen_fd_);
-            listen_fd_ = -1;
+            close_sock(listen_fd_);
+            listen_fd_ = kInvalidSock;
             return;
         }
+#if defined(_WIN32)
+        int len = static_cast<int>(sizeof(addr));
+#else
         socklen_t len = sizeof(addr);
+#endif
         if (::getsockname(listen_fd_, reinterpret_cast<struct sockaddr *>(&addr), &len) == 0) {
             port_ = ntohs(addr.sin_port);
         }
@@ -65,10 +92,14 @@ public:
 
     ~LoopbackRangeServer() {
         stop_.store(true);
-        if (listen_fd_ >= 0) {
+        if (listen_fd_ != kInvalidSock) {
+#if defined(_WIN32)
+            ::shutdown(listen_fd_, SD_BOTH);
+#else
             ::shutdown(listen_fd_, SHUT_RDWR);
-            ::close(listen_fd_);
-            listen_fd_ = -1;
+#endif
+            close_sock(listen_fd_);
+            listen_fd_ = kInvalidSock;
         }
         if (th_.joinable()) th_.join();
     }
@@ -76,12 +107,22 @@ public:
     uint16_t port() const noexcept { return port_; }
 
 private:
+#if defined(_WIN32)
+    using SockType = SOCKET;
+    static constexpr SockType kInvalidSock = INVALID_SOCKET;
+    static void close_sock(SockType s) { ::closesocket(s); }
+#else
+    using SockType = int;
+    static constexpr SockType kInvalidSock = -1;
+    static void close_sock(SockType s) { ::close(s); }
+#endif
+
     void serve() {
         while (!stop_.load()) {
-            const int cfd = ::accept(listen_fd_, nullptr, nullptr);
-            if (cfd < 0) break;
+            const SockType cfd = ::accept(listen_fd_, nullptr, nullptr);
+            if (cfd == kInvalidSock) break;
             char req[4096]{};
-            const ssize_t n = ::recv(cfd, req, sizeof(req) - 1u, 0);
+            const auto n = ::recv(cfd, req, static_cast<int>(sizeof(req) - 1u), 0);
             if (n > 0) {
                 const std::string s(req, static_cast<size_t>(n));
                 const bool is_head = (s.rfind("HEAD ", 0) == 0);
@@ -113,17 +154,20 @@ private:
                           "Content-Length: " + std::to_string(payload_.size()) + "\r\n"
                           "Connection: close\r\n\r\n";
                 }
-                (void)::send(cfd, hdr.data(), hdr.size(), 0);
+                (void)::send(cfd, hdr.data(), static_cast<int>(hdr.size()), 0);
                 if (!is_head && clen > 0) {
-                    (void)::send(cfd, payload_.data() + start, static_cast<size_t>(clen), 0);
+                    (void)::send(cfd,
+                                 reinterpret_cast<const char *>(payload_.data() + start),
+                                 static_cast<int>(clen),
+                                 0);
                 }
             }
-            ::close(cfd);
+            close_sock(cfd);
         }
     }
 
     std::vector<uint8_t> payload_;
-    int listen_fd_ = -1;
+    SockType listen_fd_ = kInvalidSock;
     uint16_t port_ = 0;
     std::atomic<bool> stop_{false};
     std::thread th_;
@@ -185,6 +229,7 @@ void test_ring_cache_eviction() {
 
 void test_live_bep19_webseed_e2e() {
     using namespace unionfs_backends::torrent_backend;
+    namespace fs_ns = std::filesystem;
 
     // 192 KiB payload (3 x 64 KiB pieces)
     const size_t kSize = 192u * 1024u;
@@ -213,7 +258,10 @@ void test_live_bep19_webseed_e2e() {
         bstr("url-list") + bstr(webseed_url) +
         "e";
 
-    const std::string tpath = "/var/tmp/plyfs_test_sample.torrent";
+    const auto stamp = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs_ns::path tpath =
+        fs_ns::temp_directory_path() / ("plyfs_test_sample_" + std::to_string(stamp) + ".torrent");
     {
         std::ofstream ofs(tpath, std::ios::binary);
         ofs.write(torrent_bytes.data(), static_cast<std::streamsize>(torrent_bytes.size()));
@@ -222,7 +270,7 @@ void test_live_bep19_webseed_e2e() {
     TorrentFsOptions topts;
     topts.ring_cache_bytes = 128u * 1024u; // Strict 2-piece RAM cap (< 192 KiB total)
     topts.http_opts.proxy_url = L"direct";
-    TorrentFs fs(tpath, topts);
+    TorrentFs fs(tpath.string(), topts);
     EXPECT_TRUE(fs.is_loaded());
     if (fs.is_loaded()) {
         std::vector<plyfs::PosixDirEntry> root_entries;
@@ -270,10 +318,11 @@ void test_live_bep19_webseed_e2e() {
     unionfs_backends::HttpRangeOptions hopts;
     hopts.proxy_url = L"direct";
     auto factory_fs = unionfs_backends::open_posix_image_fs(
-        tpath, "torrent", /*readonly=*/true, &detected, &ferr, &hopts);
+        tpath.string(), "torrent", /*readonly=*/true, &detected, &ferr, &hopts);
     EXPECT_TRUE(factory_fs != nullptr && detected == "torrent");
 
-    ::unlink(tpath.c_str());
+    std::error_code ec;
+    fs_ns::remove(tpath, ec);
 }
 
 } // namespace

@@ -1,6 +1,18 @@
 #include "rclone_fs.h"
 #include "../webdav/webdav_fs.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <bcrypt.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -9,9 +21,9 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
-
 #if defined(__linux__)
 #include <sys/prctl.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -95,8 +107,75 @@ std::string base64_encode(const std::string &in) {
     return out;
 }
 
+#if defined(_WIN32)
+
+void ensure_winsock_initialized() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        WSADATA wsa{};
+        (void)WSAStartup(MAKEWORD(2, 2), &wsa);
+    });
+}
+
+std::wstring utf8_to_wide(const std::string &s) {
+    if (s.empty()) return {};
+    const int needed = MultiByteToWideChar(
+        CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+    return out;
+}
+
+std::wstring quote_win32_arg(const std::wstring &arg) {
+    if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+        return arg;
+    }
+    std::wstring out;
+    out.push_back(L'"');
+    size_t backslashes = 0;
+    for (wchar_t c : arg) {
+        if (c == L'\\') {
+            ++backslashes;
+        } else if (c == L'"') {
+            out.append(backslashes * 2u + 1u, L'\\');
+            out.push_back(L'"');
+            backslashes = 0;
+        } else {
+            if (backslashes > 0) {
+                out.append(backslashes, L'\\');
+                backslashes = 0;
+            }
+            out.push_back(c);
+        }
+    }
+    if (backslashes > 0) {
+        out.append(backslashes * 2u, L'\\');
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+#endif // _WIN32
+
 std::string random_hex_token(size_t num_bytes) {
     std::vector<uint8_t> raw(num_bytes, 0);
+#if defined(_WIN32)
+    const NTSTATUS st = BCryptGenRandom(
+        nullptr,
+        raw.data(),
+        static_cast<ULONG>(raw.size()),
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (st < 0) {
+        const uint64_t seed = static_cast<uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count()) ^
+            static_cast<uint64_t>(GetCurrentProcessId());
+        for (size_t i = 0; i < num_bytes; ++i) {
+            raw[i] = static_cast<uint8_t>((seed >> ((i % 8u) * 8u)) ^ (i * 131u));
+        }
+    }
+#else
     int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
         size_t got = 0;
@@ -114,6 +193,7 @@ std::string random_hex_token(size_t num_bytes) {
             raw[i] = static_cast<uint8_t>((seed >> ((i % 8u) * 8u)) ^ (i * 131u));
         }
     }
+#endif
     static constexpr char kHex[] = "0123456789abcdef";
     std::string out;
     out.reserve(num_bytes * 2u);
@@ -125,6 +205,26 @@ std::string random_hex_token(size_t num_bytes) {
 }
 
 uint16_t allocate_ephemeral_loopback_port() {
+#if defined(_WIN32)
+    ensure_winsock_initialized();
+    const SOCKET fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == INVALID_SOCKET) return 0;
+    struct sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (::bind(fd, reinterpret_cast<struct sockaddr *>(&addr), static_cast<int>(sizeof(addr))) != 0) {
+        ::closesocket(fd);
+        return 0;
+    }
+    int len = static_cast<int>(sizeof(addr));
+    uint16_t port = 0;
+    if (::getsockname(fd, reinterpret_cast<struct sockaddr *>(&addr), &len) == 0) {
+        port = ntohs(addr.sin_port);
+    }
+    ::closesocket(fd);
+    return port;
+#else
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return 0;
     struct sockaddr_in addr{};
@@ -142,9 +242,22 @@ uint16_t allocate_ephemeral_loopback_port() {
     }
     ::close(fd);
     return port;
+#endif
 }
 
 bool try_tcp_connect_loopback(uint16_t port) {
+#if defined(_WIN32)
+    ensure_winsock_initialized();
+    const SOCKET fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == INVALID_SOCKET) return false;
+    struct sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(port);
+    const bool ok = (::connect(fd, reinterpret_cast<struct sockaddr *>(&addr), static_cast<int>(sizeof(addr))) == 0);
+    ::closesocket(fd);
+    return ok;
+#else
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return false;
     struct sockaddr_in addr{};
@@ -154,6 +267,7 @@ bool try_tcp_connect_loopback(uint16_t port) {
     const bool ok = (::connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) == 0);
     ::close(fd);
     return ok;
+#endif
 }
 
 } // namespace
@@ -230,7 +344,11 @@ bool parse_rclone_uri(const std::string &spec_utf8,
         if (*env_bin != '\0') out->rclone_bin = env_bin;
     }
     if (out->rclone_bin.empty()) {
+#if defined(_WIN32)
+        out->rclone_bin = "rclone.exe";
+#else
         out->rclone_bin = "rclone";
+#endif
     }
 
     // Support on-the-fly rclone backend syntax: `rclone://:local:/path/to/dir`
@@ -307,9 +425,131 @@ RcloneFs::RcloneFs(const std::string &uri_utf8,
         argv_storage.push_back(spec_.config_path);
     } else if (spec_.is_on_the_fly_backend) {
         argv_storage.push_back("--config");
+#if defined(_WIN32)
+        argv_storage.push_back("NUL");
+#else
         argv_storage.push_back("/dev/null");
+#endif
     }
 
+#if defined(_WIN32)
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE nul_in = CreateFileW(
+        L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE nul_out = CreateFileW(
+        L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE err_read = nullptr;
+    HANDLE err_write = nullptr;
+    if (!CreatePipe(&err_read, &err_write, &sa, 0)) {
+        if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+        if (nul_out != INVALID_HANDLE_VALUE) CloseHandle(nul_out);
+        last_error_ = "CreatePipe() failed before spawning rclone";
+        return;
+    }
+    SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
+
+    std::wstring cmdline;
+    for (size_t i = 0; i < argv_storage.size(); ++i) {
+        if (i > 0) cmdline.push_back(L' ');
+        cmdline += quote_win32_arg(utf8_to_wide(argv_storage[i]));
+    }
+    std::vector<wchar_t> cmdline_buf(cmdline.begin(), cmdline.end());
+    cmdline_buf.push_back(L'\0');
+
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job != nullptr) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+            CloseHandle(job);
+            job = nullptr;
+        }
+    }
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = (nul_in != INVALID_HANDLE_VALUE) ? nul_in : GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = (nul_out != INVALID_HANDLE_VALUE) ? nul_out : GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = err_write;
+
+    PROCESS_INFORMATION pi{};
+    const BOOL created = CreateProcessW(
+        nullptr,
+        cmdline_buf.data(),
+        nullptr,
+        nullptr,
+        TRUE,
+        CREATE_NO_WINDOW | CREATE_SUSPENDED,
+        nullptr,
+        nullptr,
+        &si,
+        &pi);
+
+    if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+    if (nul_out != INVALID_HANDLE_VALUE) CloseHandle(nul_out);
+    CloseHandle(err_write);
+
+    if (!created) {
+        const DWORD err_code = GetLastError();
+        CloseHandle(err_read);
+        if (job != nullptr) CloseHandle(job);
+        last_error_ = "CreateProcessW() failed for rclone (error " + std::to_string(err_code) + ")";
+        return;
+    }
+
+    if (job != nullptr) {
+        if (!AssignProcessToJobObject(job, pi.hProcess)) {
+            CloseHandle(job);
+            job = nullptr;
+        }
+    }
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+
+    child_proc_ = pi.hProcess;
+    child_job_ = job;
+
+    bool ready = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (WaitForSingleObject(static_cast<HANDLE>(child_proc_), 0) == WAIT_OBJECT_0) {
+            break;
+        }
+        if (try_tcp_connect_loopback(port)) {
+            ready = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+
+    std::string child_stderr;
+    if (!ready) {
+        DWORD avail = 0;
+        if (PeekNamedPipe(err_read, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            char buf[512];
+            DWORD to_read = avail < (sizeof(buf) - 1u) ? avail : static_cast<DWORD>(sizeof(buf) - 1u);
+            DWORD got = 0;
+            if (ReadFile(err_read, buf, to_read, &got, nullptr) && got > 0) {
+                buf[got] = '\0';
+                child_stderr.assign(buf, static_cast<size_t>(got));
+            }
+        }
+        CloseHandle(err_read);
+        stop_child();
+        last_error_ = "rclone serve webdav failed to start";
+        if (!child_stderr.empty()) {
+            last_error_ += ": " + child_stderr;
+        }
+        return;
+    }
+    CloseHandle(err_read);
+#else
     int err_pipe[2]{-1, -1};
     if (::pipe(err_pipe) != 0) {
         last_error_ = "pipe() failed before spawning rclone";
@@ -388,6 +628,7 @@ RcloneFs::RcloneFs(const std::string &uri_utf8,
         return;
     }
     ::close(err_pipe[0]);
+#endif
 
     // Configure inner WebDavFs with zero disk cache (HttpCacheMode::None) and per-session Basic Auth.
     HttpRangeOptions effective_opts = http_opts ? *http_opts : HttpRangeOptions{};
@@ -416,6 +657,22 @@ RcloneFs::~RcloneFs() {
 }
 
 void RcloneFs::stop_child() noexcept {
+#if defined(_WIN32)
+    if (child_job_ != nullptr) {
+        TerminateJobObject(static_cast<HANDLE>(child_job_), 1);
+    } else if (child_proc_ != nullptr) {
+        TerminateProcess(static_cast<HANDLE>(child_proc_), 1);
+    }
+    if (child_proc_ != nullptr) {
+        WaitForSingleObject(static_cast<HANDLE>(child_proc_), 2000);
+        CloseHandle(static_cast<HANDLE>(child_proc_));
+        child_proc_ = nullptr;
+    }
+    if (child_job_ != nullptr) {
+        CloseHandle(static_cast<HANDLE>(child_job_));
+        child_job_ = nullptr;
+    }
+#else
     if (child_pid_ <= 0) return;
     const pid_t pid = static_cast<pid_t>(child_pid_);
     ::kill(pid, SIGTERM);
@@ -433,6 +690,7 @@ void RcloneFs::stop_child() noexcept {
     int status = 0;
     (void)::waitpid(pid, &status, 0);
     child_pid_ = -1;
+#endif
 }
 
 std::string RcloneFs::last_error() const {

@@ -3,13 +3,13 @@
 #include "vfsbridge/posix_backend_adapter.h"
 
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -48,6 +48,11 @@ void test_uri_parser() {
     EXPECT_TRUE(spec.config_path == "/etc/rclone.conf");
     EXPECT_TRUE(spec.is_on_the_fly_backend);
 
+    // Windows drive-letter path in on-the-fly :local: URI
+    EXPECT_TRUE(parse_rclone_uri("rclone://:local:C:/Users/Public/Test%20Dir", &spec, &err));
+    EXPECT_TRUE(spec.remote_target == ":local:C:/Users/Public/Test Dir");
+    EXPECT_TRUE(spec.is_on_the_fly_backend);
+
     // Reject invalid / malicious inputs
     EXPECT_TRUE(!parse_rclone_uri("rclone://", &spec, &err));
     EXPECT_TRUE(!parse_rclone_uri("rclone://bad;rm/path", &spec, &err));
@@ -58,20 +63,32 @@ void test_uri_parser() {
 }
 
 void test_live_rclone_e2e() {
-    // Check if rclone binary is installed in PATH
-    if (std::system("command -v rclone >/dev/null 2>&1") != 0) {
+    namespace fs_ns = std::filesystem;
+    bool has_rclone = false;
+    if (const char *env_bin = std::getenv("PLYFS_RCLONE_BIN")) {
+        if (*env_bin != '\0' && fs_ns::exists(env_bin)) has_rclone = true;
+    }
+    if (!has_rclone) {
+#if defined(_WIN32)
+        has_rclone = (std::system("where rclone.exe >NUL 2>&1") == 0);
+#else
+        has_rclone = (std::system("command -v rclone >/dev/null 2>&1") == 0);
+#endif
+    }
+    if (!has_rclone) {
         std::printf("SKIP live rclone E2E (rclone binary not installed)\n");
         return;
     }
 
-    char tmpl[] = "/var/tmp/plyfs_rclone_e2e_XXXXXX";
-    char *dir = ::mkdtemp(tmpl);
-    EXPECT_TRUE(dir != nullptr);
-    if (!dir) return;
-
-    const std::string root(dir);
-    const std::string sub = root + "/sub";
-    EXPECT_TRUE(::mkdir(sub.c_str(), 0755) == 0);
+    const auto stamp = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs_ns::path root_path =
+        fs_ns::temp_directory_path() / ("plyfs_rclone_e2e_" + std::to_string(stamp));
+    const fs_ns::path sub_path = root_path / "sub";
+    std::error_code ec;
+    fs_ns::create_directories(sub_path, ec);
+    EXPECT_TRUE(!ec);
+    if (ec) return;
 
     // Create a 256 KiB deterministic binary payload
     const size_t kSize = 256u * 1024u;
@@ -79,14 +96,14 @@ void test_live_rclone_e2e() {
     for (size_t i = 0; i < kSize; ++i) {
         payload[i] = static_cast<uint8_t>((i * 31u + 17u) & 0xFFu);
     }
-    const std::string fpath = sub + "/payload.bin";
+    const fs_ns::path fpath = sub_path / "payload.bin";
     {
         std::ofstream ofs(fpath, std::ios::binary);
         ofs.write(reinterpret_cast<const char *>(payload.data()),
                   static_cast<std::streamsize>(payload.size()));
     }
 
-    const std::string uri = "rclone://:local:" + root;
+    const std::string uri = "rclone://:local:" + root_path.generic_string();
     std::string detected;
     std::string err;
     auto fs = unionfs_backends::open_posix_image_fs(
@@ -138,7 +155,7 @@ void test_live_rclone_e2e() {
             EXPECT_TRUE(fs->close(fh) == 0);
         }
 
-        // 4. Write operations must fail closed with -EROFS
+        // 4. Write operations must fail closed with EROFS
         void *wfh = nullptr;
         EXPECT_TRUE(fs->open("/sub/payload.bin", /*writeable=*/true, &wfh) == EROFS);
         EXPECT_TRUE(fs->mkdir("/newdir", 0755) == EROFS);
@@ -147,9 +164,7 @@ void test_live_rclone_e2e() {
         fs.reset();
     }
 
-    ::unlink(fpath.c_str());
-    ::rmdir(sub.c_str());
-    ::rmdir(root.c_str());
+    fs_ns::remove_all(root_path, ec);
 }
 
 } // namespace
