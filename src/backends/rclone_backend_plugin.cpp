@@ -64,5 +64,5 @@ extern "C" __declspec(dllexport) void vfsbridge_plugin_init() {
     desc.extensions = {};
     desc.probe_tier = ProbeTier::Transport;
     desc.probe_priority = 220;
-    BackendRegistry::instance().register_backend(std::move(desc));
+    vfsbridge_register_backend_desc(desc);
 }

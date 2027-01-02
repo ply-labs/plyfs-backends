@@ -85,8 +85,8 @@ extern "C" __declspec(dllexport) void vfsbridge_plugin_init() {
     desc.capabilities = BACKEND_CAP_READONLY | BACKEND_CAP_REMOTE_P2P;
     desc.creator = create_torrent_backend;
     desc.probe_path = probe_torrent_path;
-    desc.extensions = {L".torrent"};
+    desc.extensions = {".torrent"};
     desc.probe_tier = ProbeTier::Transport;
     desc.probe_priority = 215;
-    BackendRegistry::instance().register_backend(std::move(desc));
+    vfsbridge_register_backend_desc(desc);
 }
