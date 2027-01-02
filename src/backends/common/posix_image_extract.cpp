@@ -15,14 +15,32 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace unionfs_backends {
 namespace {
 
 std::wstring utf8_to_wstring_local(const std::string &s) {
+#ifdef _WIN32
+    if (s.empty()) return {};
+    const int need = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (need <= 0) return {};
+    std::wstring ws(static_cast<size_t>(need), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), ws.data(), need);
+    return ws;
+#else
     std::wstring ws;
     size_t i = 0;
     while (i < s.size()) {
@@ -48,6 +66,7 @@ std::wstring utf8_to_wstring_local(const std::string &s) {
         i += adv;
     }
     return ws;
+#endif
 }
 
 std::string to_lower_ascii(std::string s) {
@@ -299,6 +318,44 @@ bool resolve_case_insensitive(plyfs::PosixFsOps &fs,
 }
 
 bool ensure_parent_dirs(const std::string &file_path, std::string *err_out) {
+#ifdef _WIN32
+    const size_t slash = file_path.find_last_of("/\\");
+    if (slash == std::string::npos || slash == 0) return true;
+    const std::string dir = file_path.substr(0, slash);
+    std::string cur;
+    size_t i = 0;
+    if (dir.size() >= 2 && std::isalpha(static_cast<unsigned char>(dir[0])) && dir[1] == ':') {
+        cur = dir.substr(0, 2);
+        i = 2;
+        if (i < dir.size() && (dir[i] == '/' || dir[i] == '\\')) {
+            cur.push_back('\\');
+            ++i;
+        }
+    } else if (dir[0] == '/' || dir[0] == '\\') {
+        cur = "\\";
+        i = 1;
+    }
+    while (i < dir.size()) {
+        size_t j = dir.find_first_of("/\\", i);
+        if (j == std::string::npos) j = dir.size();
+        if (j > i) {
+            if (!cur.empty() && cur.back() != '\\' && cur.back() != '/') cur.push_back('\\');
+            cur.append(dir, i, j - i);
+            const std::wstring wcur = utf8_to_wstring_local(cur);
+            if (!CreateDirectoryW(wcur.c_str(), nullptr)) {
+                const DWORD gle = GetLastError();
+                if (gle != ERROR_ALREADY_EXISTS) {
+                    if (err_out) {
+                        *err_out = "CreateDirectoryW '" + cur + "' failed (gle=" + std::to_string(gle) + ")";
+                    }
+                    return false;
+                }
+            }
+        }
+        i = j + 1;
+    }
+    return true;
+#else
     const size_t slash = file_path.rfind('/');
     if (slash == std::string::npos || slash == 0) return true;
     const std::string dir = file_path.substr(0, slash);
@@ -324,6 +381,54 @@ bool ensure_parent_dirs(const std::string &file_path, std::string *err_out) {
         i = j + 1;
     }
     return true;
+#endif
+}
+
+unsigned long current_pid_ul() noexcept {
+#ifdef _WIN32
+    return static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    return static_cast<unsigned long>(::getpid());
+#endif
+}
+
+FILE *open_wb_utf8(const std::string &path) {
+#ifdef _WIN32
+    return _wfopen(utf8_to_wstring_local(path).c_str(), L"wb");
+#else
+    return std::fopen(path.c_str(), "wb");
+#endif
+}
+
+void remove_file_utf8(const std::string &path) {
+#ifdef _WIN32
+    DeleteFileW(utf8_to_wstring_local(path).c_str());
+#else
+    ::unlink(path.c_str());
+#endif
+}
+
+bool atomic_replace_utf8(const std::string &src_path, const std::string &dst_path, std::string *err_out) {
+#ifdef _WIN32
+    const std::wstring wsrc = utf8_to_wstring_local(src_path);
+    const std::wstring wdst = utf8_to_wstring_local(dst_path);
+    if (!MoveFileExW(wsrc.c_str(), wdst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD gle = GetLastError();
+        if (err_out) {
+            *err_out = "MoveFileExW to '" + dst_path + "' failed (gle=" + std::to_string(gle) + ")";
+        }
+        return false;
+    }
+    return true;
+#else
+    if (::rename(src_path.c_str(), dst_path.c_str()) != 0) {
+        if (err_out) {
+            *err_out = "atomic rename to '" + dst_path + "' failed: " + std::strerror(errno);
+        }
+        return false;
+    }
+    return true;
+#endif
 }
 
 } // namespace
@@ -545,8 +650,8 @@ PosixExtractResult extract_from_posix_image(const PosixExtractRequest &req) {
             return res;
         }
 
-        const std::string tmp_path = item.output_path + ".plyfs_tmp." + std::to_string(::getpid());
-        FILE *out_fp = std::fopen(tmp_path.c_str(), "wb");
+        const std::string tmp_path = item.output_path + ".plyfs_tmp." + std::to_string(current_pid_ul());
+        FILE *out_fp = open_wb_utf8(tmp_path);
         if (!out_fp) {
             target_fs->close(fh);
             res.error = "failed to create temp output '" + tmp_path + "': " + std::strerror(errno);
@@ -577,13 +682,14 @@ PosixExtractResult extract_from_posix_image(const PosixExtractRequest &req) {
         const int close_rc = std::fclose(out_fp);
         target_fs->close(fh);
         if (!io_ok || close_rc != 0) {
-            ::unlink(tmp_path.c_str());
+            remove_file_utf8(tmp_path);
             if (res.error.empty()) res.error = "failed to flush temp output '" + tmp_path + "'";
             return res;
         }
-        if (::rename(tmp_path.c_str(), item.output_path.c_str()) != 0) {
-            ::unlink(tmp_path.c_str());
-            res.error = "atomic rename to '" + item.output_path + "' failed: " + std::strerror(errno);
+        std::string ren_err;
+        if (!atomic_replace_utf8(tmp_path, item.output_path, &ren_err)) {
+            remove_file_utf8(tmp_path);
+            res.error = ren_err;
             return res;
         }
 
