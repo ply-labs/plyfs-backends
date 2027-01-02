@@ -1,9 +1,11 @@
+#include <common/posix_image_extract.h>
 #include <common/posix_image_factory.h>
 #include <vfsbridge/posix_backend_adapter.h>
 
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -20,13 +22,17 @@ void print_usage() {
         "  inspect <image> [--json]   Inspect container chain, partitions, filesystem & root entries\n"
         "  ls <image> [path]          List directory entries inside an image (default path: /)\n"
         "  cat <image> <path>         Stream a file from inside an image to stdout\n"
+        "  extract <image|url> [<inner-path> -o <out>] [--file <inner>=<out>]...\n"
+        "          [--inner <nested-wim>] [--img <N>] [--cache-dir <dir>] [--allow-remote] [--json]\n"
+        "                             Driverless on-demand extraction (supports HTTP Range + nested WIM)\n"
         "  version | --version        Print version\n"
         "  help | --help              Show this help\n"
         "\n"
         "Examples:\n"
         "  plyfs-inspect inspect assets/demo-qcow2-iso.qcow2\n"
         "  plyfs-inspect ls assets/demo-qcow2-iso.qcow2 /\n"
-        "  plyfs-inspect cat assets/demo-qcow2-iso.qcow2 /HELLO.TXT\n");
+        "  plyfs-inspect cat assets/demo-qcow2-iso.qcow2 /HELLO.TXT\n"
+        "  plyfs-inspect extract --allow-remote https://host/os.iso Windows/System32/a.dll -o ./a.dll --inner sources/install.wim --img 1 --json\n");
 }
 
 void print_json_escaped(const std::string &s) {
@@ -197,6 +203,133 @@ int cmd_cat(const std::string &spec, const std::string &path) {
     return exit_rc;
 }
 
+int cmd_extract(int argc, char **argv) {
+    unionfs_backends::PosixExtractRequest req;
+    bool json_out = false;
+    std::string single_inner;
+    std::string single_out;
+
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--json" || a == "-j") {
+            json_out = true;
+        } else if (a == "--allow-remote") {
+            req.allow_remote = true;
+        } else if ((a == "-o" || a == "--out") && i + 1 < argc) {
+            single_out = argv[++i];
+        } else if ((a == "--inner" || a == "--inner-wim") && i + 1 < argc) {
+            req.nested_image_path = argv[++i];
+        } else if (a == "--img" && i + 1 < argc) {
+            const unsigned long v = std::strtoul(argv[++i], nullptr, 10);
+            if (v == 0 || v > 0xFFFFFFFFUL) {
+                std::fprintf(stderr, "plyfs extract: --img must be a positive 1-based integer\n");
+                return 2;
+            }
+            req.wim_img_idx = static_cast<uint32_t>(v);
+        } else if (a == "--cache-dir" && i + 1 < argc) {
+            req.cache_dir = argv[++i];
+        } else if (a == "--format" && i + 1 < argc) {
+            req.format_hint = argv[++i];
+        } else if (a == "--inner-format" && i + 1 < argc) {
+            req.nested_format_hint = argv[++i];
+        } else if (a == "--file" && i + 1 < argc) {
+            const std::string pair = argv[++i];
+            const size_t eq = pair.find('=');
+            if (eq == std::string::npos || eq == 0 || eq + 1 >= pair.size()) {
+                std::fprintf(stderr, "plyfs extract: --file expects <inner_path>=<output_path>\n");
+                return 2;
+            }
+            req.items.push_back({pair.substr(0, eq), pair.substr(eq + 1)});
+        } else if (a == "-h" || a == "--help") {
+            print_usage();
+            return 0;
+        } else if (!a.empty() && a[0] == '-') {
+            std::fprintf(stderr, "plyfs extract: unknown option '%s'\n", a.c_str());
+            return 2;
+        } else if (req.source_spec.empty()) {
+            req.source_spec = a;
+        } else if (single_inner.empty()) {
+            single_inner = a;
+        } else {
+            std::fprintf(stderr, "plyfs extract: unexpected argument '%s'\n", a.c_str());
+            return 2;
+        }
+    }
+
+    if (!single_inner.empty()) {
+        if (single_out.empty()) {
+            std::fprintf(stderr, "plyfs extract: single-file mode requires -o <output_path>\n");
+            return 2;
+        }
+        req.items.push_back({single_inner, single_out});
+    }
+
+    if (req.source_spec.empty() || req.items.empty()) {
+        std::fprintf(stderr, "plyfs extract: requires <image|url> and (<inner-path> -o <out> | --file <in>=<out>)\n");
+        return 2;
+    }
+
+    const auto r = unionfs_backends::extract_from_posix_image(req);
+
+    if (json_out) {
+        std::printf("{\n");
+        std::printf("  \"ok\": %s,\n", r.ok ? "true" : "false");
+        std::printf("  \"outer_format\": "); print_json_escaped(r.outer_format); std::printf(",\n");
+        std::printf("  \"inner_format\": "); print_json_escaped(r.inner_format); std::printf(",\n");
+        std::printf("  \"is_remote\": %s,\n", r.is_remote ? "true" : "false");
+        std::printf("  \"total_bytes_written\": %llu,\n",
+                    static_cast<unsigned long long>(r.total_bytes_written));
+        std::printf("  \"range_requests\": %llu,\n",
+                    static_cast<unsigned long long>(r.range_requests));
+        std::printf("  \"network_bytes_downloaded\": %llu,\n",
+                    static_cast<unsigned long long>(r.network_bytes_downloaded));
+        std::printf("  \"cache_hits\": %llu,\n",
+                    static_cast<unsigned long long>(r.cache_hits));
+        std::printf("  \"l1_cache_hits\": %llu,\n",
+                    static_cast<unsigned long long>(r.l1_cache_hits));
+        std::printf("  \"l2_cache_hits\": %llu,\n",
+                    static_cast<unsigned long long>(r.l2_cache_hits));
+        std::printf("  \"elapsed_ms\": %.2f,\n", r.elapsed_ms);
+        std::printf("  \"files\": [");
+        for (size_t i = 0; i < r.files.size(); ++i) {
+            const auto &f = r.files[i];
+            if (i > 0) std::printf(", ");
+            std::printf("{\"inner_path\": "); print_json_escaped(f.inner_path);
+            std::printf(", \"resolved_path\": "); print_json_escaped(f.resolved_path);
+            std::printf(", \"output_path\": "); print_json_escaped(f.output_path);
+            std::printf(", \"bytes_written\": %llu, \"sha256\": ",
+                        static_cast<unsigned long long>(f.bytes_written));
+            print_json_escaped(f.sha256_hex);
+            std::printf("}");
+        }
+        std::printf("],\n");
+        std::printf("  \"error\": "); print_json_escaped(r.error); std::printf("\n");
+        std::printf("}\n");
+        return r.ok ? 0 : 1;
+    }
+
+    if (!r.ok) {
+        std::fprintf(stderr, "plyfs extract failed: %s\n", r.error.c_str());
+        return 1;
+    }
+    for (const auto &f : r.files) {
+        std::printf("extracted %s -> %s (%llu bytes, sha256=%s)\n",
+                    f.resolved_path.c_str(),
+                    f.output_path.c_str(),
+                    static_cast<unsigned long long>(f.bytes_written),
+                    f.sha256_hex.c_str());
+    }
+    if (r.is_remote) {
+        std::printf("http_range: requests=%llu downloaded=%llu B l1_hits=%llu l2_hits=%llu elapsed=%.1f ms\n",
+                    static_cast<unsigned long long>(r.range_requests),
+                    static_cast<unsigned long long>(r.network_bytes_downloaded),
+                    static_cast<unsigned long long>(r.l1_cache_hits),
+                    static_cast<unsigned long long>(r.l2_cache_hits),
+                    r.elapsed_ms);
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -251,11 +384,11 @@ int main(int argc, char **argv) {
         }
         return cmd_cat(argv[2], argv[3]);
     }
-
-    // Convenience: `plyfs-inspect <image> [--json]` defaults to inspect
-    bool json_out = false;
-    for (int i = 2; i < argc; ++i) {
-        if (std::string(argv[i]) == "--json") json_out = true;
+    if (cmd == "extract") {
+        return cmd_extract(argc, argv);
     }
-    return cmd_inspect(cmd, json_out);
+
+    std::fprintf(stderr, "plyfs-inspect: unknown command '%s'\n", cmd.c_str());
+    print_usage();
+    return 2;
 }
