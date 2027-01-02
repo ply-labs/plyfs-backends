@@ -77,6 +77,7 @@ set(PLYFS_BACKENDS_SOURCES
     "${UNIONFS_ROOT}/src/backends/common/dmg_container.cpp"
     "${UNIONFS_ROOT}/src/backends/common/deflate_checkpoint.cpp"
     "${UNIONFS_ROOT}/src/backends/common/posix_image_factory.cpp"
+    "${UNIONFS_ROOT}/src/backends/common/posix_image_extract.cpp"
     "${UNIONFS_ROOT}/src/backends/common/posix_plugin_loader.cpp"
     "${UNIONFS_ROOT}/src/backends/sftp/sftp_uri.cpp"
     "${UNIONFS_ROOT}/src/backends/iso/iso9660_fs.cpp"
@@ -175,6 +176,7 @@ endif()
 if(PLYFS_BACKENDS_INSTALL)
     include(CMakePackageConfigHelpers)
     install(FILES "${UNIONFS_ROOT}/src/backends/common/posix_image_factory.h"
+                  "${UNIONFS_ROOT}/src/backends/common/posix_image_extract.h"
                   "${UNIONFS_ROOT}/src/backends/common/posix_plugin_loader.h"
                   "${UNIONFS_ROOT}/src/backends/common/block_image_port.h"
                   "${UNIONFS_ROOT}/src/backends/common/http_range_port.h"
@@ -267,4 +269,12 @@ if(PLYFS_BACKENDS_BUILD_TESTS)
     target_link_libraries(test_torrent_backend PRIVATE plyfs_backends::plyfs_backends)
     add_test(NAME test_torrent_backend COMMAND test_torrent_backend)
     set_tests_properties(test_torrent_backend PROPERTIES TIMEOUT 30)
+
+    add_executable(test_rfc1438_r1_extract
+        "${UNIONFS_ROOT}/tests/test_rfc1438_r1_extract.cpp"
+    )
+    target_compile_options(test_rfc1438_r1_extract PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-unused-parameter)
+    target_link_libraries(test_rfc1438_r1_extract PRIVATE plyfs_backends::plyfs_backends)
+    add_test(NAME test_rfc1438_r1_extract COMMAND test_rfc1438_r1_extract)
+    set_tests_properties(test_rfc1438_r1_extract PROPERTIES TIMEOUT 30)
 endif()
