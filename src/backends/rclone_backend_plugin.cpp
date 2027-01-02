@@ -58,7 +58,7 @@ extern "C" __declspec(dllexport) void vfsbridge_plugin_init() {
     BackendDescriptor desc;
     desc.name = "rclone";
     desc.plugin_dll = L"rclone-backend.dll";
-    desc.capabilities = BACKEND_CAP_READONLY | BACKEND_CAP_REMOTE_RCLONE;
+    desc.capabilities = BACKEND_CAP_READONLY | BACKEND_CAP_REMOTE_HTTP;
     desc.creator = create_rclone_backend;
     desc.probe_path = probe_rclone_uri;
     desc.extensions = {};
