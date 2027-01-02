@@ -84,6 +84,8 @@ set(PLYFS_BACKENDS_SOURCES
     "${UNIONFS_ROOT}/src/backends/asar/asar_fs.cpp"
     "${UNIONFS_ROOT}/src/backends/zip/zip_fs.cpp"
     "${UNIONFS_ROOT}/src/backends/webdav/webdav_fs.cpp"
+    "${UNIONFS_ROOT}/src/backends/rclone/rclone_fs.cpp"
+    "${UNIONFS_ROOT}/src/backends/torrent/torrent_fs.cpp"
     "${UNIONFS_ROOT}/src/backends/erofs/erofs_fs.cpp"
     "${UNIONFS_ROOT}/src/backends/f2fs/f2fs_fs.cpp"
     "${UNIONFS_ROOT}/src/backends/wim/wim_fs.cpp"
@@ -105,7 +107,7 @@ endif()
 # 边界检查：确保不引入 GPL 组件、archive(Win32) 或 Win32 前端目录
 foreach(_s IN LISTS PLYFS_BACKENDS_SOURCES)
     file(RELATIVE_PATH _rel "${UNIONFS_ROOT}" "${_s}")
-    if(NOT _rel MATCHES "^src/backends/(common|sftp|iso|udf|asar|zip|webdav|erofs|f2fs|wim|ext2|exfat|fat|apfs|btrfs|xfs|tar|squashfs)/")
+    if(NOT _rel MATCHES "^src/backends/(common|sftp|rclone|torrent|iso|udf|asar|zip|webdav|erofs|f2fs|wim|ext2|exfat|fat|apfs|btrfs|xfs|tar|squashfs)/")
         message(FATAL_ERROR "plyfs-backends-only 包含越界源文件: ${_s}")
     endif()
 endforeach()
@@ -192,6 +194,12 @@ if(PLYFS_BACKENDS_INSTALL)
     install(FILES "${UNIONFS_ROOT}/src/backends/webdav/webdav_fs.h"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/plyfs_backends/webdav"
     )
+    install(FILES "${UNIONFS_ROOT}/src/backends/rclone/rclone_fs.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/plyfs_backends/rclone"
+    )
+    install(FILES "${UNIONFS_ROOT}/src/backends/torrent/torrent_fs.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/plyfs_backends/torrent"
+    )
     install(TARGETS plyfs_backends
         EXPORT plyfs_backendsTargets
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
@@ -243,4 +251,20 @@ if(PLYFS_BACKENDS_BUILD_TESTS)
     endif()
     add_test(NAME test_zip_deflate_checkpoint COMMAND test_zip_deflate_checkpoint)
     set_tests_properties(test_zip_deflate_checkpoint PROPERTIES TIMEOUT 60)
+
+    add_executable(test_rclone_backend
+        "${UNIONFS_ROOT}/tests/test_rclone_backend.cpp"
+    )
+    target_compile_options(test_rclone_backend PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-unused-parameter)
+    target_link_libraries(test_rclone_backend PRIVATE plyfs_backends::plyfs_backends)
+    add_test(NAME test_rclone_backend COMMAND test_rclone_backend)
+    set_tests_properties(test_rclone_backend PROPERTIES TIMEOUT 30)
+
+    add_executable(test_torrent_backend
+        "${UNIONFS_ROOT}/tests/test_torrent_backend.cpp"
+    )
+    target_compile_options(test_torrent_backend PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-unused-parameter)
+    target_link_libraries(test_torrent_backend PRIVATE plyfs_backends::plyfs_backends)
+    add_test(NAME test_torrent_backend COMMAND test_torrent_backend)
+    set_tests_properties(test_torrent_backend PROPERTIES TIMEOUT 30)
 endif()
